@@ -2,6 +2,14 @@
 	encode zstd gzip
 
 	handle /videos/* {
+		header {
+			defer
+			-Access-Control-Allow-Credentials
+			-Access-Control-Allow-Origin
+			Access-Control-Allow-Origin "{http.request.header.Origin}"
+			Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
+			Access-Control-Allow-Headers "*"
+		}
 		@options method OPTIONS
 		handle @options {
 			header Access-Control-Allow-Origin *
@@ -11,10 +19,6 @@
 			respond 204
 		}
 		reverse_proxy minio:9000 {
-			header_down -Access-Control-Allow-Origin
-			header_down Access-Control-Allow-Origin "*"
-			header_down Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
-			header_down Access-Control-Allow-Headers "*"
 		}
 	}
 
@@ -27,6 +31,14 @@ http:// {
 	encode zstd gzip
 
 	handle /videos/* {
+		header {
+			defer
+			-Access-Control-Allow-Credentials
+			-Access-Control-Allow-Origin
+			Access-Control-Allow-Origin "{http.request.header.Origin}"
+			Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
+			Access-Control-Allow-Headers "*"
+		}
 		@options method OPTIONS
 		handle @options {
 			header Access-Control-Allow-Origin *
@@ -36,10 +48,6 @@ http:// {
 			respond 204
 		}
 		reverse_proxy minio:9000 {
-			header_down -Access-Control-Allow-Origin
-			header_down Access-Control-Allow-Origin "*"
-			header_down Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
-			header_down Access-Control-Allow-Headers "*"
 		}
 	}
 
