@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -24,6 +25,8 @@ type Job struct {
 	VideoID string `json:"video_id"`
 	RawKey  string `json:"raw_key"`
 }
+
+var ErrCanceled = errors.New("video processing canceled")
 
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -110,6 +113,12 @@ func main() {
 			}
 			log.Printf("Mulai memproses %s", job.VideoID)
 			if err := processVideo(ctx, s3Client, dbPool, rdb, job); err != nil {
+				if errors.Is(err, ErrCanceled) {
+					log.Printf("Dibatalkan %s", job.VideoID)
+					dbPool.Exec(ctx, "UPDATE videos SET status='canceled', progress=0 WHERE id=$1", job.VideoID)
+					d.Ack(false)
+					continue
+				}
 				log.Printf("Gagal memproses %s: %v", job.VideoID, err)
 				dbPool.Exec(ctx, "UPDATE videos SET status='failed', progress=0 WHERE id=$1", job.VideoID)
 				rdb.Set(ctx, "video:"+job.VideoID+":progress", `{"progress":0,"message":"Pemrosesan gagal.","stage":"failed"}`, 24*time.Hour)
@@ -132,7 +141,41 @@ func setProgress(ctx context.Context, rdb *redis.Client, videoID string, progres
 	rdb.Set(ctx, "video:"+videoID+":progress", payload, 24*time.Hour)
 }
 
+func isCanceled(ctx context.Context, rdb *redis.Client, videoID string) bool {
+	value, err := rdb.Get(ctx, "video:"+videoID+":cancel").Result()
+	return err == nil && value == "1"
+}
+
+func watchCancellation(ctx context.Context, rdb *redis.Client, videoID string, cancel context.CancelFunc) func() {
+	stop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if isCanceled(ctx, rdb, videoID) {
+					cancel()
+					return
+				}
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() { close(stop) }
+}
+
 func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *redis.Client, job Job) error {
+	if isCanceled(ctx, rdb, job.VideoID) {
+		return ErrCanceled
+	}
+	processCtx, cancel := context.WithCancel(ctx)
+	stopCancellationWatcher := watchCancellation(ctx, rdb, job.VideoID, cancel)
+	defer stopCancellationWatcher()
+	defer cancel()
 	setProgress(ctx, rdb, job.VideoID, 5, "Mengambil berkas raw...", "processing")
 	workDir := filepath.Join(os.TempDir(), job.VideoID)
 	os.MkdirAll(workDir, 0755)
@@ -142,11 +185,14 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 	hlsDir := filepath.Join(workDir, "hls")
 	os.MkdirAll(hlsDir, 0755)
 
-	resp, err := s3c.GetObject(ctx, &s3.GetObjectInput{
+	resp, err := s3c.GetObject(processCtx, &s3.GetObjectInput{
 		Bucket: aws.String("videos"),
 		Key:    aws.String(job.RawKey),
 	})
 	if err != nil {
+		if processCtx.Err() != nil || isCanceled(ctx, rdb, job.VideoID) {
+			return ErrCanceled
+		}
 		return err
 	}
 	defer resp.Body.Close()
@@ -157,7 +203,7 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 	setProgress(ctx, rdb, job.VideoID, 20, "Menyiapkan transcoding...", "processing")
 
 	playlistPath := filepath.Join(hlsDir, "index.m3u8")
-	cmd := exec.Command("ffmpeg", "-i", inputPath,
+	cmd := exec.CommandContext(processCtx, "ffmpeg", "-i", inputPath,
 		"-vf", "scale=-2:720",
 		"-c:v", "libx264",
 		"-preset", "veryfast",
@@ -171,6 +217,9 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 	)
 	setProgress(ctx, rdb, job.VideoID, 35, "Transcoding video...", "processing")
 	if output, err := cmd.CombinedOutput(); err != nil {
+		if processCtx.Err() != nil || isCanceled(ctx, rdb, job.VideoID) {
+			return ErrCanceled
+		}
 		return fmt.Errorf("ffmpeg error: %v - %s", err, string(output))
 	}
 	setProgress(ctx, rdb, job.VideoID, 80, "Mengunggah hasil HLS...", "processing")
@@ -179,20 +228,28 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 	for _, f := range files {
 		file, _ := os.Open(filepath.Join(hlsDir, f.Name()))
 		s3Key := fmt.Sprintf("hls/%s/%s", job.VideoID, f.Name())
-		_, err := s3c.PutObject(ctx, &s3.PutObjectInput{
+		_, err := s3c.PutObject(processCtx, &s3.PutObjectInput{
 			Bucket: aws.String("videos"),
 			Key:    aws.String(s3Key),
 			Body:   file,
 		})
 		file.Close()
 		if err != nil {
+			if processCtx.Err() != nil || isCanceled(ctx, rdb, job.VideoID) {
+				return ErrCanceled
+			}
 			return err
 		}
 	}
 
 	hlsURL := fmt.Sprintf("%s/videos/hls/%s/index.m3u8", envOr("PUBLIC_S3_URL", "http://localhost:9000"), job.VideoID)
 	setProgress(ctx, rdb, job.VideoID, 95, "Memperbarui status video...", "processing")
-	_, err = db.Exec(ctx, "UPDATE videos SET status='ready', hls_url=$1, progress=100 WHERE id=$2", hlsURL, job.VideoID)
+	tag, err := db.Exec(ctx,
+		"UPDATE videos SET status='ready', hls_url=$1, progress=100 WHERE id=$2 AND status!='canceled'",
+		hlsURL, job.VideoID)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrCanceled
+	}
 	rdb.Del(ctx, "video:"+job.VideoID)
 	setProgress(ctx, rdb, job.VideoID, 100, "Selesai diproses.", "ready")
 	return err

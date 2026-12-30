@@ -12,6 +12,7 @@ import {
   Settings,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import type {
   AdminAuthStatus,
@@ -50,6 +51,7 @@ const STATUS_LABELS: Record<VideoStatus, string> = {
   pending: 'Antre',
   draft: 'Draf',
   failed: 'Gagal',
+  canceled: 'Dibatalkan',
 };
 
 const STATUS_DOT: Record<VideoStatus, string> = {
@@ -58,6 +60,7 @@ const STATUS_DOT: Record<VideoStatus, string> = {
   pending: 'bg-zinc-400',
   draft: 'bg-zinc-600',
   failed: 'bg-red-400',
+  canceled: 'bg-zinc-600',
 };
 
 export function AdminPanel({
@@ -88,6 +91,7 @@ export function AdminPanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [requeueingId, setRequeueingId] = useState<string | null>(null);
+  const [cancelingId, setCancelingId] = useState<string | null>(null);
 
   const [queueData, setQueueData] = useState<QueueSnapshot | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
@@ -241,6 +245,31 @@ export function AdminPanel({
       setActionError('Gagal memasukkan ulang ke antrean.');
     } finally {
       setRequeueingId(null);
+    }
+  };
+
+  const handleCancel = async (videoId: string) => {
+    setCancelingId(videoId);
+    setActionError(null);
+    try {
+      await axios.post(
+        `/api/admin/videos/${encodeURIComponent(videoId)}/cancel`,
+        {},
+        {headers: {Authorization: `Bearer ${adminToken}`}}
+      );
+      await Promise.all([fetchQueue(), onRefreshVideos()]);
+    } catch (err) {
+      if (axios.isAxiosError(err) && err.response?.status === 401) {
+        onUnauthorized();
+      } else {
+        setActionError(
+          axios.isAxiosError(err) && err.response?.data?.error
+            ? String(err.response.data.error)
+            : 'Gagal membatalkan pemrosesan.'
+        );
+      }
+    } finally {
+      setCancelingId(null);
     }
   };
 
@@ -491,6 +520,18 @@ export function AdminPanel({
                     >
                       <RotateCw className={`w-4 h-4 ${requeueingId === video.id ? 'animate-spin' : ''}`} />
                     </button>
+                    {(video.status === 'pending' || video.status === 'processing') && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancel(video.id)}
+                        disabled={cancelingId === video.id}
+                        aria-label={`Batalkan ${video.title}`}
+                        title="Batalkan antrean/pemrosesan"
+                        className="p-2 rounded-lg text-red-400 hover:text-red-300 hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
+                      >
+                        <XCircle className={`w-4 h-4 ${cancelingId === video.id ? 'animate-pulse' : ''}`} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -690,6 +731,16 @@ export function AdminPanel({
                       <span className="text-xs font-mono tabular-nums text-zinc-400 shrink-0">
                         {STATUS_LABELS[job.stage]} · {job.progress}%
                       </span>
+                      {(job.stage === 'pending' || job.stage === 'processing') && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancel(job.videoId)}
+                          disabled={cancelingId === job.videoId}
+                          className="text-xs text-red-400 hover:text-red-300 disabled:opacity-40 cursor-pointer"
+                        >
+                          Batalkan
+                        </button>
+                      )}
                     </div>
                     <div className="w-full h-1 rounded-full bg-zinc-800 overflow-hidden">
                       <div

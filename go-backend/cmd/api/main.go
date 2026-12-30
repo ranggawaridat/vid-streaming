@@ -103,6 +103,7 @@ func main() {
 	// Admin routes
 	r.Post("/videos/upload-url", app.CreateUploadURL)
 	r.Post("/videos/{id}/process", app.TriggerTranscode)
+	r.Post("/videos/{id}/cancel", app.CancelVideo)
 	r.Delete("/videos/{id}", app.DeleteVideo)
 
 	log.Println("API berjalan di :8080")
@@ -187,6 +188,7 @@ func (a *App) TriggerTranscode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	a.Redis.Del(r.Context(), "video:"+id+":cancel")
 	a.DB.Exec(r.Context(), "UPDATE videos SET status='processing' WHERE id=$1", id)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
@@ -201,6 +203,7 @@ func (a *App) GetProgress(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(cached))
 		return
 	}
+
 	var status string
 	var progress int
 	err = a.DB.QueryRow(r.Context(), "SELECT status, progress FROM videos WHERE id=$1", id).Scan(&status, &progress)
@@ -214,6 +217,34 @@ func (a *App) GetProgress(w http.ResponseWriter, r *http.Request) {
 		"message":  "Status video: " + status,
 		"stage":    status,
 	})
+}
+
+func (a *App) CancelVideo(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var status string
+	err := a.DB.QueryRow(r.Context(), "SELECT status FROM videos WHERE id=$1", id).Scan(&status)
+	if err != nil {
+		http.Error(w, "Video tidak ditemukan", 404)
+		return
+	}
+	if status != "pending" && status != "processing" {
+		http.Error(w, "Video tidak sedang diproses.", 409)
+		return
+	}
+	tag, err := a.DB.Exec(r.Context(),
+		"UPDATE videos SET status='canceled', progress=0 WHERE id=$1 AND status IN ('pending','processing')", id)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		http.Error(w, "Video tidak sedang diproses.", 409)
+		return
+	}
+	a.Redis.Set(r.Context(), "video:"+id+":cancel", "1", 24*time.Hour)
+	a.Redis.Del(r.Context(), "video:"+id+":progress")
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"ok": true, "id": id})
 }
 
 func (a *App) GetVideo(w http.ResponseWriter, r *http.Request) {

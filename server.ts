@@ -324,9 +324,8 @@ function saveSettings(next: SiteSettings) {
 
 let siteSettings: SiteSettings = loadSettings();
 
-const ALLOWED_STATUSES = new Set(['pending', 'processing', 'ready', 'failed', 'draft']);
-
-type VideoStatus = 'pending' | 'processing' | 'ready' | 'failed' | 'draft';
+const ALLOWED_STATUSES = new Set(['pending', 'processing', 'ready', 'failed', 'draft', 'canceled']);
+type VideoStatus = 'pending' | 'processing' | 'ready' | 'failed' | 'draft' | 'canceled';
 
 interface ServerVideo {
   id: string;
@@ -349,7 +348,7 @@ interface QueueJob {
   id: string;
   videoId: string;
   title: string;
-  stage: 'pending' | 'processing' | 'ready' | 'failed';
+  stage: 'pending' | 'processing' | 'ready' | 'failed' | 'canceled';
   progress: number;
   message: string;
   enqueuedAt: string;
@@ -535,6 +534,11 @@ function runQueueWorker() {
 
   let idx = 0;
   const advance = () => {
+    if (nextJob.stage === 'canceled') {
+      activeQueueTimer = false;
+      runQueueWorker();
+      return;
+    }
     const stillExists = catalog.some((v) => v.id === nextJob.videoId);
     if (!stillExists) {
       nextJob.stage = 'failed';
@@ -582,9 +586,26 @@ function enqueueVideoJob(video: ServerVideo): QueueJob {
   if (queueJobs.length > 30) {
     queueJobs.length = 30;
   }
+
   updateVideoStatus(video.id, 'pending');
   setTimeout(runQueueWorker, 300);
   return job;
+}
+
+function cancelVideoJob(videoId: string): boolean {
+  const job = queueJobs.find((j) => j.videoId === videoId && (j.stage === 'pending' || j.stage === 'processing'));
+  if (job) {
+    job.stage = 'canceled';
+    job.progress = 0;
+    job.message = 'Pemrosesan dibatalkan.';
+    job.updatedAt = new Date().toISOString();
+  }
+  updateVideoStatus(videoId, 'canceled');
+  if (job?.stage === 'canceled' && activeQueueTimer) {
+    activeQueueTimer = false;
+    setTimeout(runQueueWorker, 0);
+  }
+  return Boolean(job);
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
@@ -817,7 +838,10 @@ async function startServer() {
     const externalJobs: QueueJob[] = [];
     if (goActive && GO_API_URL) {
       for (const video of queueCatalog) {
-        if (!remoteIds.has(video.id) || (video.status !== 'pending' && video.status !== 'processing')) {
+        if (
+          !remoteIds.has(video.id) ||
+          (video.status !== 'pending' && video.status !== 'processing' && video.status !== 'canceled')
+        ) {
           continue;
         }
         let progress = video.status === 'pending' ? 0 : 10;
@@ -1023,6 +1047,7 @@ async function startServer() {
           method: 'POST',
           signal: AbortSignal.timeout(4000),
         });
+
         if (goRes.ok) {
           const existing = catalog.find((v) => v.id === id);
           if (existing) {
@@ -1046,6 +1071,36 @@ async function startServer() {
     const job = enqueueVideoJob(video);
     const updated = catalog.find((v) => v.id === id) || video;
     res.json({video: updated, job});
+  });
+
+  app.post('/api/admin/videos/:id/cancel', requireAdmin, async (req: Request, res: Response) => {
+    const id = req.params.id;
+    if (GO_API_URL && (await isGoApiActive())) {
+      try {
+        const goRes = await fetch(`${GO_API_URL}/videos/${encodeURIComponent(id)}/cancel`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(4000),
+        });
+        if (goRes.ok) {
+          updateVideoStatus(id, 'canceled');
+          res.json({ok: true, id, remote: true});
+          return;
+        }
+        if (goRes.status === 409) {
+          res.status(409).json({error: 'Video tidak sedang diproses.'});
+          return;
+        }
+      } catch {
+        goHealthCache = {checkedAt: Date.now(), active: false};
+      }
+    }
+    const video = catalog.find((v) => v.id === id);
+    if (!video) {
+      res.status(404).json({error: 'Video tidak ditemukan.'});
+      return;
+    }
+    cancelVideoJob(id);
+    res.json({ok: true, id, remote: false});
   });
 
   app.patch('/api/admin/videos/:id', requireAdmin, (req: Request, res: Response) => {

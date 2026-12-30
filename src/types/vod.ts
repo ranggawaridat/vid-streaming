@@ -1,4 +1,4 @@
-export type VideoStatus = 'pending' | 'processing' | 'ready' | 'failed' | 'draft';
+export type VideoStatus = 'pending' | 'processing' | 'ready' | 'failed' | 'draft' | 'canceled';
 
 export interface VideoItem {
   id: string;
@@ -125,7 +125,7 @@ export interface QueueJob {
   id: string;
   videoId: string;
   title: string;
-  stage: 'pending' | 'processing' | 'ready' | 'failed';
+  stage: 'pending' | 'processing' | 'ready' | 'failed' | 'canceled';
   progress: number;
   message: string;
   enqueuedAt: string;
