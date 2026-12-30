@@ -1,7 +1,15 @@
-.PHONY: dev build lint up down logs go-init go-api go-worker docker-build docker-build-go clean
+.PHONY: all run-all stop-all dev build lint up down logs go-init go-api go-worker docker-build docker-build-go clean
 
 COMPOSE_ENV_FILE := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(COMPOSE_ENV_FILE) -f go-backend/docker-compose.yml
+
+all: run-all
+
+run-all:
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-all.ps1
+
+stop-all:
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-all.ps1
 
 dev:
 	npm run dev
