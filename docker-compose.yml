@@ -153,6 +153,33 @@ services:
     ports:
       - "3000:3000"
 
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    depends_on:
+      - web
+      - minio
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles:
+      - temporary
+    command: tunnel --no-autoupdate --url http://caddy:80
+    depends_on:
+      - caddy
+
 volumes:
   pg_data:
   minio_data:
+  caddy_data:
+  caddy_config:
