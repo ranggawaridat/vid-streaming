@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -33,36 +34,106 @@ func envOr(key, fallback string) string {
 
 func main() {
 	ctx := context.Background()
-	dbPool, _ := pgxpool.New(ctx, envOr("DATABASE_URL", "postgres://voduser:vodpassword@localhost:5432/vod_db"))
+	dbPool, err := pgxpool.New(ctx, envOr("DATABASE_URL", "postgres://voduser:vodpassword@localhost:5432/vod_db"))
+	if err != nil {
+		log.Fatalf("postgres error: %v", err)
+	}
+	if _, err := dbPool.Exec(ctx, "ALTER TABLE videos ADD COLUMN IF NOT EXISTS progress INTEGER NOT NULL DEFAULT 0"); err != nil {
+		log.Fatalf("postgres migration error: %v", err)
+	}
 	rdb := redis.NewClient(&redis.Options{Addr: envOr("REDIS_ADDR", "localhost:6379")})
-	s3Client, _ := storage.NewS3Client(
+	s3Client, err := storage.NewS3Client(
 		ctx,
 		envOr("S3_ENDPOINT", "http://localhost:9000"),
 		envOr("S3_ACCESS_KEY", "minioadmin"),
 		envOr("S3_SECRET_KEY", "minioadmin"),
 	)
+	if err != nil {
+		log.Fatalf("s3 error: %v", err)
+	}
 
-	rmqConn, _ := amqp.Dial(envOr("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/"))
-	rmqCh, _ := rmqConn.Channel()
-	rmqCh.Qos(1, 0, false)
+	rabbitURL := envOr("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
+	var rmqConn *amqp.Connection
+	var rmqCh *amqp.Channel
+	for {
+		rmqConn, err = amqp.Dial(rabbitURL)
+		if err == nil {
+			rmqCh, err = rmqConn.Channel()
+		}
+		if err == nil {
+			_, err = rmqCh.QueueDeclare("video_transcode", true, false, false, false, nil)
+		}
+		if err == nil {
+			err = rmqCh.Qos(1, 0, false)
+		}
+		if err == nil {
+			break
+		}
+		log.Printf("RabbitMQ belum siap: %v; retry 5 detik...", err)
+		if rmqCh != nil {
+			rmqCh.Close()
+		}
+		if rmqConn != nil {
+			rmqConn.Close()
+		}
+		time.Sleep(5 * time.Second)
+	}
 
-	msgs, _ := rmqCh.Consume("video_transcode", "", false, false, false, false, nil)
-	log.Println("Worker siap memproses video...")
-
-	for d := range msgs {
-		var job Job
-		json.Unmarshal(d.Body, &job)
-		if err := processVideo(ctx, s3Client, dbPool, rdb, job); err != nil {
-			log.Printf("Gagal memproses %s: %v", job.VideoID, err)
-			dbPool.Exec(ctx, "UPDATE videos SET status='failed' WHERE id=$1", job.VideoID)
-			d.Nack(false, false)
+	for {
+		msgs, consumeErr := rmqCh.Consume("video_transcode", "", false, false, false, false, nil)
+		if consumeErr != nil {
+			log.Printf("Gagal consume RabbitMQ: %v; reconnect 5 detik...", consumeErr)
+			rmqCh.Close()
+			rmqConn.Close()
+			time.Sleep(5 * time.Second)
+			rmqConn, err = amqp.Dial(rabbitURL)
+			if err != nil {
+				continue
+			}
+			rmqCh, err = rmqConn.Channel()
+			if err != nil {
+				continue
+			}
+			_, err = rmqCh.QueueDeclare("video_transcode", true, false, false, false, nil)
+			if err == nil {
+				err = rmqCh.Qos(1, 0, false)
+			}
 			continue
 		}
-		d.Ack(false)
+		log.Println("Worker siap memproses video...")
+		for d := range msgs {
+			var job Job
+			if err := json.Unmarshal(d.Body, &job); err != nil {
+				log.Printf("Payload RabbitMQ tidak valid: %v", err)
+				d.Nack(false, false)
+				continue
+			}
+			log.Printf("Mulai memproses %s", job.VideoID)
+			if err := processVideo(ctx, s3Client, dbPool, rdb, job); err != nil {
+				log.Printf("Gagal memproses %s: %v", job.VideoID, err)
+				dbPool.Exec(ctx, "UPDATE videos SET status='failed', progress=0 WHERE id=$1", job.VideoID)
+				rdb.Set(ctx, "video:"+job.VideoID+":progress", `{"progress":0,"message":"Pemrosesan gagal.","stage":"failed"}`, 24*time.Hour)
+				d.Nack(false, false)
+				continue
+			}
+			log.Printf("Selesai memproses %s", job.VideoID)
+			d.Ack(false)
+		}
+		log.Println("Consumer RabbitMQ berhenti; reconnect...")
 	}
 }
 
+func setProgress(ctx context.Context, rdb *redis.Client, videoID string, progress int, message, stage string) {
+	payload, _ := json.Marshal(map[string]any{
+		"progress": progress,
+		"message":  message,
+		"stage":    stage,
+	})
+	rdb.Set(ctx, "video:"+videoID+":progress", payload, 24*time.Hour)
+}
+
 func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *redis.Client, job Job) error {
+	setProgress(ctx, rdb, job.VideoID, 5, "Mengambil berkas raw...", "processing")
 	workDir := filepath.Join(os.TempDir(), job.VideoID)
 	os.MkdirAll(workDir, 0755)
 	defer os.RemoveAll(workDir)
@@ -83,17 +154,26 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 	outFile, _ := os.Create(inputPath)
 	io.Copy(outFile, resp.Body)
 	outFile.Close()
+	setProgress(ctx, rdb, job.VideoID, 20, "Menyiapkan transcoding...", "processing")
 
 	playlistPath := filepath.Join(hlsDir, "index.m3u8")
 	cmd := exec.Command("ffmpeg", "-i", inputPath,
-		"-c:v", "libx264", "-c:a", "aac",
+		"-vf", "scale=-2:720",
+		"-c:v", "libx264",
+		"-preset", "veryfast",
+		"-crf", "23",
+		"-c:a", "aac",
+		"-b:a", "128k",
 		"-hls_time", "6",
 		"-hls_list_size", "0",
-		"-f", "hls", playlistPath,
+		"-f", "hls",
+		playlistPath,
 	)
+	setProgress(ctx, rdb, job.VideoID, 35, "Transcoding video...", "processing")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg error: %v - %s", err, string(output))
 	}
+	setProgress(ctx, rdb, job.VideoID, 80, "Mengunggah hasil HLS...", "processing")
 
 	files, _ := os.ReadDir(hlsDir)
 	for _, f := range files {
@@ -111,7 +191,9 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 	}
 
 	hlsURL := fmt.Sprintf("%s/videos/hls/%s/index.m3u8", envOr("PUBLIC_S3_URL", "http://localhost:9000"), job.VideoID)
-	_, err = db.Exec(ctx, "UPDATE videos SET status='ready', hls_url=$1 WHERE id=$2", hlsURL, job.VideoID)
+	setProgress(ctx, rdb, job.VideoID, 95, "Memperbarui status video...", "processing")
+	_, err = db.Exec(ctx, "UPDATE videos SET status='ready', hls_url=$1, progress=100 WHERE id=$2", hlsURL, job.VideoID)
 	rdb.Del(ctx, "video:"+job.VideoID)
+	setProgress(ctx, rdb, job.VideoID, 100, "Selesai diproses.", "ready")
 	return err
 }

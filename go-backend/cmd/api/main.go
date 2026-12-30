@@ -59,6 +59,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("postgres error: %v", err)
 	}
+	if _, err := dbPool.Exec(ctx, "ALTER TABLE videos ADD COLUMN IF NOT EXISTS progress INTEGER NOT NULL DEFAULT 0"); err != nil {
+		log.Fatalf("postgres migration error: %v", err)
+	}
 	rdb := redis.NewClient(&redis.Options{Addr: redisAddr})
 	s3Client, err := storage.NewS3Client(ctx, s3Endpoint, s3Key, s3Secret)
 	if err != nil {
@@ -95,6 +98,7 @@ func main() {
 	// Public routes
 	r.Get("/videos", app.ListVideos)
 	r.Get("/videos/{id}", app.GetVideo)
+	r.Get("/videos/{id}/progress", app.GetProgress)
 
 	// Admin routes
 	r.Post("/videos/upload-url", app.CreateUploadURL)
@@ -187,6 +191,29 @@ func (a *App) TriggerTranscode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	w.Write([]byte(`{"message":"Video masuk antrean transcoding"}`))
+}
+
+func (a *App) GetProgress(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	cached, err := a.Redis.Get(r.Context(), "video:"+id+":progress").Result()
+	if err == nil && cached != "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(cached))
+		return
+	}
+	var status string
+	var progress int
+	err = a.DB.QueryRow(r.Context(), "SELECT status, progress FROM videos WHERE id=$1", id).Scan(&status, &progress)
+	if err != nil {
+		http.Error(w, "Video tidak ditemukan", 404)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"progress": progress,
+		"message":  "Status video: " + status,
+		"stage":    status,
+	})
 }
 
 func (a *App) GetVideo(w http.ResponseWriter, r *http.Request) {

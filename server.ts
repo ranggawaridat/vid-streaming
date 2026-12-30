@@ -789,6 +789,7 @@ async function startServer() {
   app.get('/api/admin/queue', requireAdmin, async (_req: Request, res: Response) => {
     const goActive = await isGoApiActive();
     let queueCatalog = catalog;
+    let remoteIds = new Set<string>();
     if (goActive && GO_API_URL) {
       try {
         const goRes = await fetch(`${GO_API_URL}/videos?status=all`, {
@@ -799,7 +800,7 @@ async function startServer() {
           if (Array.isArray(data)) {
             const byId = new Map(catalog.map((v) => [v.id, v]));
             const remote = data.map((item) => mapGoVideo(item, byId));
-            const remoteIds = new Set(remote.map((v) => v.id));
+            remoteIds = new Set(remote.map((v) => v.id));
             queueCatalog = [...remote, ...catalog.filter((v) => !remoteIds.has(v.id))];
           }
         }
@@ -813,11 +814,47 @@ async function startServer() {
       ready: queueCatalog.filter((v) => v.status === 'ready').length,
       failed: queueCatalog.filter((v) => v.status === 'failed').length,
     };
+    const externalJobs: QueueJob[] = [];
+    if (goActive && GO_API_URL) {
+      for (const video of queueCatalog) {
+        if (!remoteIds.has(video.id) || (video.status !== 'pending' && video.status !== 'processing')) {
+          continue;
+        }
+        let progress = video.status === 'pending' ? 0 : 10;
+        let message = video.status === 'pending' ? 'Menunggu worker...' : 'Worker memproses video...';
+        try {
+          const progressRes = await fetch(
+            `${GO_API_URL}/videos/${encodeURIComponent(video.id)}/progress`,
+            {signal: AbortSignal.timeout(1200)}
+          );
+          if (progressRes.ok) {
+            const data = (await progressRes.json()) as {
+              progress?: number;
+              message?: string;
+            };
+            if (typeof data.progress === 'number') progress = Math.max(0, Math.min(100, data.progress));
+            if (typeof data.message === 'string') message = data.message;
+          }
+        } catch {
+          // Keep the default stage progress when Redis/Go progress is temporarily unavailable.
+        }
+        externalJobs.push({
+          id: `external-${video.id}`,
+          videoId: video.id,
+          title: video.title,
+          stage: video.status,
+          progress,
+          message,
+          enqueuedAt: video.createdAt,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
     res.json({
       mode: goActive ? 'external' : 'internal',
       goApiConnected: goActive,
       counts,
-      jobs: queueJobs,
+      jobs: goActive ? [...externalJobs, ...queueJobs] : queueJobs,
     });
   });
 
