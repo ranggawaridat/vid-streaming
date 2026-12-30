@@ -1,0 +1,12 @@
+.git
+.github
+.copilot
+node_modules
+dist
+data
+go-backend
+scripts
+.env
+.env.*
+*.log
+*.tmp
