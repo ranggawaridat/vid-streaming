@@ -170,14 +170,6 @@ services:
       - caddy_data:/data
       - caddy_config:/config
 
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    profiles:
-      - temporary
-    command: tunnel --no-autoupdate --url http://caddy:80
-    depends_on:
-      - caddy
-
 volumes:
   pg_data:
   minio_data:
