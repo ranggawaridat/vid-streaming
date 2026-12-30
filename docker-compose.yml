@@ -77,6 +77,7 @@ services:
         sleep 2;
         done;
         mc mb --ignore-existing myminio/videos;
+        mc anonymous set download myminio/videos;
         echo "MinIO initialization completed."
 
   api:
@@ -157,7 +158,7 @@ services:
     image: caddy:2-alpine
     restart: unless-stopped
     environment:
-      DOMAIN: ${DOMAIN:-localhost}
+      DOMAIN: ${DOMAIN:-http://localhost}
     depends_on:
       - web
       - minio

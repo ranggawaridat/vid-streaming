@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -242,7 +243,7 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 		}
 	}
 
-	hlsURL := fmt.Sprintf("%s/videos/hls/%s/index.m3u8", envOr("PUBLIC_S3_URL", "http://localhost:9000"), job.VideoID)
+	hlsURL := fmt.Sprintf("%s/videos/hls/%s/index.m3u8", strings.TrimRight(envOr("PUBLIC_S3_URL", "http://localhost"), "/"), job.VideoID)
 	setProgress(ctx, rdb, job.VideoID, 95, "Memperbarui status video...", "processing")
 	tag, err := db.Exec(ctx,
 		"UPDATE videos SET status='ready', hls_url=$1, progress=100 WHERE id=$2 AND status!='canceled'",
