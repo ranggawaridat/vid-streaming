@@ -13,8 +13,6 @@ export interface VideoItem {
   status: VideoStatus;
   createdAt: string;
   views?: number;
-  totalWatchSec?: number;
-  completions?: number;
   lastViewedAt?: string;
 }
 
@@ -145,21 +143,10 @@ export interface QueueSnapshot {
 }
 
 export interface AnalyticsSummary {
-  totalVideos: number;
-  readyVideos: number;
-  draftVideos: number;
-  queuedVideos: number;
-  failedVideos: number;
-  totalViews: number;
-  totalWatchSec: number;
-  totalCompletions: number;
-  avgWatchSec: number;
-  topVideos: Array<{
+  totalWatch: number;
+  videos: Array<{
     id: string;
     title: string;
-    views: number;
-    totalWatchSec: number;
-    completions: number;
-    status: VideoStatus;
+    watch: number;
   }>;
 }

@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {Film, Play} from 'lucide-react';
 import type {VideoItem} from '../types/vod';
-import {formatDuration, formatRelativeDate} from '../utils/format';
+import {formatDuration, formatRelativeDate, formatViews} from '../utils/format';
 
 interface VideoCardProps {
   video: VideoItem;
@@ -72,12 +72,8 @@ export function VideoCard({video, progressSec = 0, onSelect, compact = false}: V
         </h3>
         <div className="flex items-center gap-1.5 text-xs" style={{color: 'var(--app-muted)'}}>
           <span>{formatRelativeDate(video.createdAt)}</span>
-          {video.sizeLabel && video.sizeLabel !== '—' && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">{video.sizeLabel}</span>
-            </>
-          )}
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">{formatViews(video.views || 0)}</span>
         </div>
       </div>
     </button>

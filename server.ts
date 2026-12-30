@@ -80,8 +80,6 @@ function mapGoVideo(g: GoApiVideo, existingById: Map<string, ServerVideo>): Serv
         : 'ready',
     createdAt: g.created_at || prev?.createdAt || new Date().toISOString(),
     views: prev?.views ?? 0,
-    totalWatchSec: prev?.totalWatchSec ?? 0,
-    completions: prev?.completions ?? 0,
     lastViewedAt: prev?.lastViewedAt,
   };
 }
@@ -379,8 +377,6 @@ interface ServerVideo {
   status: VideoStatus;
   createdAt: string;
   views: number;
-  totalWatchSec: number;
-  completions: number;
   lastViewedAt?: string;
 }
 
@@ -506,14 +502,6 @@ function normalizeVideo(raw: Partial<ServerVideo>): ServerVideo {
         : 'ready',
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
     views: typeof raw.views === 'number' && Number.isFinite(raw.views) && raw.views >= 0 ? Math.floor(raw.views) : 0,
-    totalWatchSec:
-      typeof raw.totalWatchSec === 'number' && Number.isFinite(raw.totalWatchSec) && raw.totalWatchSec >= 0
-        ? Math.floor(raw.totalWatchSec)
-        : 0,
-    completions:
-      typeof raw.completions === 'number' && Number.isFinite(raw.completions) && raw.completions >= 0
-        ? Math.floor(raw.completions)
-        : 0,
     lastViewedAt: typeof raw.lastViewedAt === 'string' ? raw.lastViewedAt : undefined,
   };
 }
@@ -798,40 +786,6 @@ async function startServer() {
     res.json({ok: true, views: updated.views});
   });
 
-  app.post('/api/videos/:id/watch-time', async (req: Request, res: Response) => {
-    const ip = req.ip || 'unknown';
-    const id = req.params.id;
-    if (!checkRateLimit(`watch:${ip}:${id}`, 60, 60_000)) {
-      res.status(429).json({error: 'Terlalu banyak permintaan.'});
-      return;
-    }
-    const video = await ensureReadyCatalogVideo(id);
-    if (!video) {
-      res.status(404).json({error: 'Video tidak ditemukan.'});
-      return;
-    }
-    const idx = catalog.findIndex((v) => v.id === id && v.status === 'ready');
-    if (idx === -1) {
-      res.status(404).json({error: 'Video tidak ditemukan.'});
-      return;
-    }
-    const deltaRaw = Number(req.body?.deltaSec);
-    const deltaSec = Number.isFinite(deltaRaw) ? Math.min(120, Math.max(0, Math.round(deltaRaw))) : 0;
-    const completed = Boolean(req.body?.completed);
-    if (deltaSec <= 0 && !completed) {
-      res.json({ok: true});
-      return;
-    }
-    const updated: ServerVideo = {
-      ...catalog[idx],
-      totalWatchSec: (catalog[idx].totalWatchSec || 0) + deltaSec,
-      completions: (catalog[idx].completions || 0) + (completed ? 1 : 0),
-    };
-    catalog = catalog.map((v, i) => (i === idx ? updated : v));
-    saveCatalog(catalog);
-    res.json({ok: true, totalWatchSec: updated.totalWatchSec, completions: updated.completions});
-  });
-
   // Admin endpoints (hidden behind /admin & protected by Bearer token)
   app.get('/api/admin/videos', requireAdmin, async (_req: Request, res: Response) => {
     if (GO_API_URL && (await isGoApiActive())) {
@@ -934,40 +888,16 @@ async function startServer() {
 
   app.get('/api/admin/analytics', requireAdmin, async (_req: Request, res: Response) => {
     const analyticsCatalog = await getMergedCatalog();
-    const totalVideos = analyticsCatalog.length;
-    const readyVideos = analyticsCatalog.filter((v) => v.status === 'ready').length;
-    const draftVideos = analyticsCatalog.filter((v) => v.status === 'draft').length;
-    const queuedVideos = analyticsCatalog.filter((v) => v.status === 'pending' || v.status === 'processing').length;
-    const failedVideos = analyticsCatalog.filter((v) => v.status === 'failed').length;
-    const totalViews = analyticsCatalog.reduce((sum, v) => sum + (v.views || 0), 0);
-    const totalWatchSec = analyticsCatalog.reduce((sum, v) => sum + (v.totalWatchSec || 0), 0);
-    const totalCompletions = analyticsCatalog.reduce((sum, v) => sum + (v.completions || 0), 0);
-    const avgWatchSec = totalViews > 0 ? Math.round(totalWatchSec / totalViews) : 0;
-
-    const topVideos = [...analyticsCatalog]
-      .sort((a, b) => (b.views || 0) - (a.views || 0) || (b.totalWatchSec || 0) - (a.totalWatchSec || 0))
-      .slice(0, 5)
+    const totalWatch = analyticsCatalog.reduce((sum, v) => sum + (v.views || 0), 0);
+    const videos = [...analyticsCatalog]
+      .sort((a, b) => (b.views || 0) - (a.views || 0) || a.title.localeCompare(b.title))
       .map((v) => ({
         id: v.id,
         title: v.title,
-        views: v.views || 0,
-        totalWatchSec: v.totalWatchSec || 0,
-        completions: v.completions || 0,
-        status: v.status,
+        watch: v.views || 0,
       }));
 
-    res.json({
-      totalVideos,
-      readyVideos,
-      draftVideos,
-      queuedVideos,
-      failedVideos,
-      totalViews,
-      totalWatchSec,
-      totalCompletions,
-      avgWatchSec,
-      topVideos,
-    });
+    res.json({totalWatch, videos});
   });
 
   app.post('/api/admin/videos/upload-url', requireAdmin, async (req: Request, res: Response) => {
@@ -1061,8 +991,6 @@ async function startServer() {
       status,
       createdAt: new Date().toISOString(),
       views: 0,
-      totalWatchSec: 0,
-      completions: 0,
     };
 
     let createdVideo = newVideo;

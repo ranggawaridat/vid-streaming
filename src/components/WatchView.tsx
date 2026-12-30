@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import axios from 'axios';
 import {ArrowLeft, Bookmark, BookmarkCheck} from 'lucide-react';
 import type {VideoItem} from '../types/vod';
-import {formatRelativeDate} from '../utils/format';
+import {formatRelativeDate, formatViews} from '../utils/format';
 import {getLocalVideoBlob} from '../utils/localVideoStore';
 import {HLSPlayer} from './HLSPlayer';
 import {VideoCard} from './VideoCard';
@@ -33,47 +33,17 @@ export function WatchView({
   const [resolvedSrc, setResolvedSrc] = useState(video.hlsUrl || video.fallbackUrl || '');
   const [blobMissing, setBlobMissing] = useState(false);
 
-  // Analytics tracking refs (accurate genuine playback time only)
   const countedViewIdRef = useRef<string | null>(null);
-  const lastTimeRef = useRef<number | null>(null);
-  const pendingDeltaRef = useRef(0);
-  const completedSentRef = useRef(false);
-
-  const flushWatchTime = useCallback(
-    (completed = false) => {
-      if (video.status !== 'ready') return;
-      const delta = Math.round(pendingDeltaRef.current);
-      if (delta <= 0 && !completed) return;
-      pendingDeltaRef.current = 0;
-      axios
-        .post(`/api/videos/${encodeURIComponent(video.id)}/watch-time`, {
-          deltaSec: Math.min(120, delta),
-          completed,
-        })
-        .catch(() => {
-          // Ignore analytics errors silently
-        });
-    },
-    [video.id, video.status]
-  );
 
   // Count one view when opening a published video
   useEffect(() => {
-    lastTimeRef.current = null;
-    pendingDeltaRef.current = 0;
-    completedSentRef.current = false;
-
     if (video.status === 'ready' && countedViewIdRef.current !== video.id) {
       countedViewIdRef.current = video.id;
       axios.post(`/api/videos/${encodeURIComponent(video.id)}/view`).catch(() => {
         // Ignore analytics errors silently
       });
     }
-
-    return () => {
-      flushWatchTime(false);
-    };
-  }, [video.id, video.status, flushWatchTime]);
+  }, [video.id, video.status]);
 
   useEffect(() => {
     let createdUrl: string | null = null;
@@ -106,27 +76,12 @@ export function WatchView({
   }, [video.id, video.hlsUrl, video.localBlobId, video.fallbackUrl]);
 
   const handleProgress = useCallback(
-    (timeSec: number, durationSec: number) => {
+    (timeSec: number) => {
       if (timeSec > 2) {
         onProgressUpdate(video.id, timeSec);
       }
-
-      if (lastTimeRef.current !== null) {
-        const diff = timeSec - lastTimeRef.current;
-        if (diff > 0 && diff <= 5) {
-          pendingDeltaRef.current += diff;
-        }
-      }
-      lastTimeRef.current = timeSec;
-
-      if (!completedSentRef.current && durationSec > 0 && timeSec >= durationSec * 0.9) {
-        completedSentRef.current = true;
-        flushWatchTime(true);
-      } else if (pendingDeltaRef.current >= 15) {
-        flushWatchTime(false);
-      }
     },
-    [onProgressUpdate, video.id, flushWatchTime]
+    [onProgressUpdate, video.id]
   );
 
   return (
@@ -169,12 +124,8 @@ export function WatchView({
               </h1>
               <div className="flex items-center gap-2 text-xs" style={{color: 'var(--app-muted)'}}>
                 <span>{formatRelativeDate(video.createdAt)}</span>
-                {video.sizeLabel && video.sizeLabel !== '—' && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">{video.sizeLabel}</span>
-                  </>
-                )}
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">{formatViews(video.views || 0)}</span>
               </div>
             </div>
 

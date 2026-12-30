@@ -22,7 +22,7 @@ import type {
   VideoItem,
   VideoStatus,
 } from '../types/vod';
-import {formatDuration, formatRelativeDate, formatViews, formatWatchTime} from '../utils/format';
+import {formatDuration, formatRelativeDate, formatViews} from '../utils/format';
 import {deleteLocalVideoBlob} from '../utils/localVideoStore';
 import {SettingsView} from './SettingsView';
 import {UploadView} from './UploadView';
@@ -352,7 +352,6 @@ export function AdminPanel({
   const activeQueueCount = queueData
     ? queueData.counts.pending + queueData.counts.processing
     : 0;
-  const maxTopViews = analytics?.topVideos?.[0]?.views || 1;
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
@@ -496,7 +495,6 @@ export function AdminPanel({
                         </span>
                         {video.durationSec > 0 && <span>· {formatDuration(video.durationSec)}</span>}
                         <span>· {formatViews(video.views || 0)}</span>
-                        <span>· {formatWatchTime(video.totalWatchSec || 0)}</span>
                         <span className="font-sans">· {formatRelativeDate(video.createdAt)}</span>
                       </div>
                     </div>
@@ -575,79 +573,31 @@ export function AdminPanel({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 gap-3">
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 space-y-1">
-              <p className="text-xs text-zinc-500">Total Tayangan</p>
+              <p className="text-xs text-zinc-500">Total Watch</p>
               <p className="text-2xl font-semibold font-mono tabular-nums text-zinc-100">
-                {analytics?.totalViews ?? 0}
+                {analytics?.totalWatch ?? 0}
               </p>
-            </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 space-y-1">
-              <p className="text-xs text-zinc-500">Waktu Tonton</p>
-              <p className="text-2xl font-semibold font-mono tabular-nums text-zinc-100">
-                {formatWatchTime(analytics?.totalWatchSec ?? 0)}
-              </p>
-            </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 space-y-1">
-              <p className="text-xs text-zinc-500">Selesai Ditonton</p>
-              <p className="text-2xl font-semibold font-mono tabular-nums text-zinc-100">
-                {analytics?.totalCompletions ?? 0}
-              </p>
-            </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 space-y-1">
-              <p className="text-xs text-zinc-500">Rata-rata / Tayangan</p>
-              <p className="text-2xl font-semibold font-mono tabular-nums text-zinc-100">
-                {formatWatchTime(analytics?.avgWatchSec ?? 0)}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-lg border border-zinc-800/80 px-3.5 py-2.5 flex items-center justify-between text-xs">
-              <span className="text-zinc-500">Total Video</span>
-              <span className="font-mono tabular-nums text-zinc-200">{analytics?.totalVideos ?? 0}</span>
-            </div>
-            <div className="rounded-lg border border-zinc-800/80 px-3.5 py-2.5 flex items-center justify-between text-xs">
-              <span className="text-zinc-500">Tayang</span>
-              <span className="font-mono tabular-nums text-zinc-200">{analytics?.readyVideos ?? 0}</span>
-            </div>
-            <div className="rounded-lg border border-zinc-800/80 px-3.5 py-2.5 flex items-center justify-between text-xs">
-              <span className="text-zinc-500">Draf</span>
-              <span className="font-mono tabular-nums text-zinc-200">{analytics?.draftVideos ?? 0}</span>
-            </div>
-            <div className="rounded-lg border border-zinc-800/80 px-3.5 py-2.5 flex items-center justify-between text-xs">
-              <span className="text-zinc-500">Antre / Proses</span>
-              <span className="font-mono tabular-nums text-zinc-200">{analytics?.queuedVideos ?? 0}</span>
             </div>
           </div>
 
           <div className="rounded-xl border border-zinc-800 overflow-hidden">
             <div className="px-4 py-3 border-b border-zinc-800/80 text-xs font-medium text-zinc-300">
-              Video Teratas
+              Watch per Video
             </div>
-            {!analytics || analytics.topVideos.length === 0 ? (
+            {!analytics || analytics.videos.length === 0 ? (
               <div className="py-10 text-center text-sm text-zinc-500">Belum ada data analitik.</div>
             ) : (
               <div className="divide-y divide-zinc-800/80">
-                {analytics.topVideos.map((item) => {
-                  const pct = Math.max(4, Math.round((item.views / Math.max(1, maxTopViews)) * 100));
-                  return (
-                    <div key={item.id} className="p-4 space-y-2">
-                      <div className="flex items-center justify-between gap-4">
-                        <span className="text-sm text-zinc-100 truncate">{item.title}</span>
-                        <span className="text-xs font-mono tabular-nums text-zinc-400 shrink-0">
-                          {item.views}x · {formatWatchTime(item.totalWatchSec)}
-                        </span>
-                      </div>
-                      <div className="w-full h-1 rounded-full bg-zinc-800 overflow-hidden">
-                        <div
-                          className="h-full bg-zinc-200 rounded-full transition-all duration-300"
-                          style={{width: item.views > 0 ? `${pct}%` : '0%'}}
-                        />
-                      </div>
+                {analytics.videos.map((item) => (
+                    <div key={item.id} className="px-4 py-3 flex items-center justify-between gap-4">
+                      <span className="text-sm text-zinc-100 truncate">{item.title}</span>
+                      <span className="text-xs font-mono tabular-nums text-zinc-400 shrink-0">
+                        {formatViews(item.watch)}
+                      </span>
                     </div>
-                  );
-                })}
+                ))}
               </div>
             )}
           </div>
