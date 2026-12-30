@@ -1,4 +1,4 @@
-# KinoVOD Go Backend
+# Vid Go Backend
 
 Arsitektur backend Video on Demand menggunakan **Go + Chi**, **PostgreSQL**, **S3-compatible (MinIO)**, **Redis**, **RabbitMQ**, **FFmpeg**, dan **Docker Compose**.
 

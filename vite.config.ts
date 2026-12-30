@@ -15,8 +15,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'KinoVOD Streaming',
-          short_name: 'KinoVOD',
+          name: 'Vid Streaming',
+          short_name: 'Vid',
           description:
             'Aplikasi Video on Demand dengan pemutar HLS adaptif, unggah S3 Presigned URL, dan dukungan instalasi PWA.',
           theme_color: '#09090b',
