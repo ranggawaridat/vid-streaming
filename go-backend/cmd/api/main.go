@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -27,6 +31,7 @@ type App struct {
 	Redis    *redis.Client
 	S3       *s3.Client
 	Presign  *s3.PresignClient
+	Bucket   string
 	RabbitCh *amqp.Channel
 }
 
@@ -55,6 +60,7 @@ func main() {
 	s3PublicEndpoint := envOr("PUBLIC_S3_URL", s3Endpoint)
 	s3Key := envOr("S3_ACCESS_KEY", "minioadmin")
 	s3Secret := envOr("S3_SECRET_KEY", "minioadmin")
+	s3Bucket := envOr("S3_BUCKET", "videos")
 	dbPool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		log.Fatalf("postgres error: %v", err)
@@ -84,6 +90,7 @@ func main() {
 		Redis:    rdb,
 		S3:       s3Client,
 		Presign:  s3.NewPresignClient(publicS3Client),
+		Bucket:   s3Bucket,
 		RabbitCh: rmqCh,
 	}
 
@@ -99,6 +106,7 @@ func main() {
 	r.Get("/videos", app.ListVideos)
 	r.Get("/videos/{id}", app.GetVideo)
 	r.Get("/videos/{id}/progress", app.GetProgress)
+	r.Get("/videos/{id}/hls", app.GetHLSPlaylist)
 
 	// Admin routes
 	r.Post("/videos/upload-url", app.CreateUploadURL)
@@ -154,7 +162,7 @@ func (a *App) CreateUploadURL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	presigned, err := a.Presign.PresignPutObject(r.Context(), &s3.PutObjectInput{
-		Bucket: aws.String("videos"),
+		Bucket: aws.String(a.Bucket),
 		Key:    aws.String(rawKey),
 	}, s3.WithPresignExpires(15*time.Minute))
 	if err != nil {
@@ -168,6 +176,90 @@ func (a *App) CreateUploadURL(w http.ResponseWriter, r *http.Request) {
 		"raw_key":    rawKey,
 		"upload_url": presigned.URL,
 	})
+}
+
+func (a *App) GetHLSPlaylist(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var status string
+	err := a.DB.QueryRow(r.Context(), "SELECT status FROM videos WHERE id=$1", id).Scan(&status)
+	if err != nil || status != "ready" {
+		http.Error(w, "Video tidak ditemukan", http.StatusNotFound)
+		return
+	}
+
+	key := "hls/" + id + "/index.m3u8"
+	obj, err := a.S3.GetObject(r.Context(), &s3.GetObjectInput{
+		Bucket: aws.String(a.Bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		http.Error(w, "Playlist tidak tersedia", http.StatusNotFound)
+		return
+	}
+	defer obj.Body.Close()
+	raw, err := io.ReadAll(obj.Body)
+	if err != nil {
+		http.Error(w, "Gagal membaca playlist", http.StatusInternalServerError)
+		return
+	}
+
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if line == "" || strings.HasPrefix(line, "#") {
+			if strings.HasPrefix(line, "#EXT-X-MAP:URI=") {
+				lines[i] = rewriteURIAttribute(line, func(uri string) string {
+					return a.presignHLSURI(r.Context(), id, uri)
+				})
+			}
+			continue
+		}
+		lines[i] = a.presignHLSURI(r.Context(), id, line)
+	}
+
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write([]byte(strings.Join(lines, "\n")))
+}
+
+func rewriteURIAttribute(line string, rewrite func(string) string) string {
+	const marker = `URI="`
+	start := strings.Index(line, marker)
+	if start < 0 {
+		return line
+	}
+	start += len(marker)
+	end := strings.Index(line[start:], `"`)
+	if end < 0 {
+		return line
+	}
+	end += start
+	return line[:start] + rewrite(line[start:end]) + line[end:]
+}
+
+func (a *App) presignHLSURI(ctx context.Context, id, uri string) string {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return uri
+	}
+	if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
+		parsed, err := url.Parse(uri)
+		if err == nil {
+			uri = strings.TrimPrefix(parsed.Path, "/")
+		}
+	}
+	uri = strings.TrimPrefix(path.Clean(uri), "/")
+	if uri == "." || uri == ".." || strings.HasPrefix(uri, "../") {
+		return uri
+	}
+	key := "hls/" + id + "/" + uri
+	presigned, err := a.Presign.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(a.Bucket),
+		Key:    aws.String(key),
+	}, s3.WithPresignExpires(15*time.Minute))
+	if err != nil {
+		return uri
+	}
+	return presigned.URL
 }
 
 func (a *App) TriggerTranscode(w http.ResponseWriter, r *http.Request) {

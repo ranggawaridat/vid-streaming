@@ -41,45 +41,6 @@ services:
       - "5672:5672"
       - "15672:15672"
 
-  minio:
-    image: alpine/minio:RELEASE.2025-10-15T17-29-55Z
-    user: root
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
-      MINIO_API_CORS_ALLOW_ORIGIN: "*"
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - minio_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9000/minio/health/live || exit 1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-
-  minio-init:
-    image: netvark/mc:latest
-    depends_on:
-      minio:
-        condition: service_healthy
-    restart: "no"
-    entrypoint: ["/bin/sh", "-c"]
-    environment:
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
-    command:
-      - >-
-        until mc alias set myminio http://minio:9000 "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY";
-        do echo "Waiting for MinIO...";
-        sleep 2;
-        done;
-        mc mb --ignore-existing myminio/videos;
-        mc anonymous set download myminio/videos;
-        echo "MinIO initialization completed."
-
   api:
     build:
       context: ./go-backend
@@ -88,10 +49,12 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-voduser}:${POSTGRES_PASSWORD:-vodpassword}@postgres:5432/${POSTGRES_DB:-vod_db}
       REDIS_ADDR: redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-voduser}:${RABBITMQ_DEFAULT_PASS:-vodpassword}@rabbitmq:5672/
-      S3_ENDPOINT: http://minio:9000
-      PUBLIC_S3_URL: ${PUBLIC_S3_URL:-http://localhost:9000}
+      S3_ENDPOINT: ${S3_ENDPOINT:-https://s3.us-west-004.backblazeb2.com}
+      PUBLIC_S3_URL: ${PUBLIC_S3_URL:-https://s3.us-west-004.backblazeb2.com}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      S3_BUCKET: ${S3_BUCKET:-videos}
+      S3_REGION: ${S3_REGION:-us-west-004}
     depends_on:
       postgres:
         condition: service_healthy
@@ -99,10 +62,6 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      minio:
-        condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
     ports:
       - "8080:8080"
     healthcheck:
@@ -120,10 +79,12 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-voduser}:${POSTGRES_PASSWORD:-vodpassword}@postgres:5432/${POSTGRES_DB:-vod_db}
       REDIS_ADDR: redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-voduser}:${RABBITMQ_DEFAULT_PASS:-vodpassword}@rabbitmq:5672/
-      S3_ENDPOINT: http://minio:9000
+      S3_ENDPOINT: ${S3_ENDPOINT:-https://s3.us-west-004.backblazeb2.com}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
-      PUBLIC_S3_URL: ${PUBLIC_S3_URL:-http://localhost:9000}
+      PUBLIC_S3_URL: ${PUBLIC_S3_URL:-https://s3.us-west-004.backblazeb2.com}
+      S3_BUCKET: ${S3_BUCKET:-videos}
+      S3_REGION: ${S3_REGION:-us-west-004}
     depends_on:
       postgres:
         condition: service_healthy
@@ -131,10 +92,6 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      minio:
-        condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
 
   web:
     build:
@@ -163,7 +120,6 @@ services:
       DOMAIN: ${DOMAIN:-http://localhost}
     depends_on:
       - web
-      - minio
     ports:
       - "80:80"
       - "443:443"
@@ -175,7 +131,6 @@ services:
 
 volumes:
   pg_data:
-  minio_data:
   caddy_data:
   caddy_config:
   web_data:

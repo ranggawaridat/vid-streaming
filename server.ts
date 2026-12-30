@@ -64,7 +64,10 @@ interface GoApiVideo {
 
 function mapGoVideo(g: GoApiVideo, existingById: Map<string, ServerVideo>): ServerVideo {
   const prev = existingById.get(g.id);
-  const safeHls = typeof g.hls_url === 'string' ? sanitizeSafeMediaUrl(g.hls_url, true) || '' : '';
+  const safeHls =
+    typeof g.hls_url === 'string' && g.hls_url && g.status === 'ready'
+      ? `/api/videos/${encodeURIComponent(g.id)}/hls`
+      : '';
   return {
     id: g.id,
     title: g.title || 'Tanpa Judul',
@@ -756,6 +759,30 @@ async function startServer() {
     }
     const published = catalog.filter((v) => v.status === 'ready');
     res.json(published);
+  });
+
+  app.get('/api/videos/:id/hls', async (req: Request, res: Response) => {
+    if (!GO_API_URL) {
+      res.status(503).json({error: 'API Go tidak tersedia.'});
+      return;
+    }
+    try {
+      const goRes = await fetch(`${GO_API_URL}/videos/${encodeURIComponent(req.params.id)}/hls`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!goRes.ok) {
+        res.status(goRes.status).json({error: 'Playlist HLS tidak tersedia.'});
+        return;
+      }
+      const body = await goRes.arrayBuffer();
+      res
+        .status(200)
+        .set('Content-Type', 'application/vnd.apple.mpegurl')
+        .set('Cache-Control', 'no-store')
+        .send(Buffer.from(body));
+    } catch {
+      res.status(503).json({error: 'API Go tidak tersedia.'});
+    }
   });
 
   // Public analytics tracking (minimal, real counters)

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -187,7 +186,7 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 	os.MkdirAll(hlsDir, 0755)
 
 	resp, err := s3c.GetObject(processCtx, &s3.GetObjectInput{
-		Bucket: aws.String("videos"),
+		Bucket: aws.String(envOr("S3_BUCKET", "videos")),
 		Key:    aws.String(job.RawKey),
 	})
 	if err != nil {
@@ -230,7 +229,7 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 		file, _ := os.Open(filepath.Join(hlsDir, f.Name()))
 		s3Key := fmt.Sprintf("hls/%s/%s", job.VideoID, f.Name())
 		_, err := s3c.PutObject(processCtx, &s3.PutObjectInput{
-			Bucket: aws.String("videos"),
+			Bucket: aws.String(envOr("S3_BUCKET", "videos")),
 			Key:    aws.String(s3Key),
 			Body:   file,
 		})
@@ -243,7 +242,7 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 		}
 	}
 
-	hlsURL := fmt.Sprintf("%s/videos/hls/%s/index.m3u8", strings.TrimRight(envOr("PUBLIC_S3_URL", "http://localhost"), "/"), job.VideoID)
+	hlsURL := fmt.Sprintf("hls/%s/index.m3u8", job.VideoID)
 	setProgress(ctx, rdb, job.VideoID, 95, "Memperbarui status video...", "processing")
 	tag, err := db.Exec(ctx,
 		"UPDATE videos SET status='ready', hls_url=$1, progress=100 WHERE id=$2 AND status!='canceled'",
