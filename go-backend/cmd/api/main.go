@@ -52,6 +52,7 @@ func main() {
 	redisAddr := envOr("REDIS_ADDR", "localhost:6379")
 	rmqURL := envOr("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
 	s3Endpoint := envOr("S3_ENDPOINT", "http://localhost:9000")
+	s3PublicEndpoint := envOr("PUBLIC_S3_URL", s3Endpoint)
 	s3Key := envOr("S3_ACCESS_KEY", "minioadmin")
 	s3Secret := envOr("S3_SECRET_KEY", "minioadmin")
 	dbPool, err := pgxpool.New(ctx, dbURL)
@@ -62,6 +63,10 @@ func main() {
 	s3Client, err := storage.NewS3Client(ctx, s3Endpoint, s3Key, s3Secret)
 	if err != nil {
 		log.Fatalf("s3 error: %v", err)
+	}
+	publicS3Client, err := storage.NewS3Client(ctx, s3PublicEndpoint, s3Key, s3Secret)
+	if err != nil {
+		log.Fatalf("public s3 error: %v", err)
 	}
 
 	rmqConn, err := amqp.Dial(rmqURL)
@@ -75,7 +80,7 @@ func main() {
 		DB:       dbPool,
 		Redis:    rdb,
 		S3:       s3Client,
-		Presign:  s3.NewPresignClient(s3Client),
+		Presign:  s3.NewPresignClient(publicS3Client),
 		RabbitCh: rmqCh,
 	}
 
@@ -101,8 +106,11 @@ func main() {
 }
 
 func (a *App) ListVideos(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.DB.Query(r.Context(),
-		"SELECT id, title, raw_key, hls_url, status, created_at::text FROM videos WHERE status='ready' ORDER BY created_at DESC LIMIT 100")
+	query := "SELECT id, title, raw_key, hls_url, status, created_at::text FROM videos WHERE status='ready' ORDER BY created_at DESC LIMIT 100"
+	if r.URL.Query().Get("status") == "all" {
+		query = "SELECT id, title, raw_key, hls_url, status, created_at::text FROM videos ORDER BY created_at DESC LIMIT 100"
+	}
+	rows, err := a.DB.Query(r.Context(), query)
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return

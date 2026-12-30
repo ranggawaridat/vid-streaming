@@ -88,6 +88,7 @@ services:
       REDIS_ADDR: redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-voduser}:${RABBITMQ_DEFAULT_PASS:-vodpassword}@rabbitmq:5672/
       S3_ENDPOINT: http://minio:9000
+      PUBLIC_S3_URL: ${PUBLIC_S3_URL:-http://localhost:9000}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
     depends_on:

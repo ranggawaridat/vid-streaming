@@ -694,7 +694,10 @@ async function startServer() {
           const data = (await goRes.json()) as GoApiVideo[];
           if (Array.isArray(data)) {
             const byId = new Map(catalog.map((v) => [v.id, v]));
-            res.json(data.map((item) => mapGoVideo(item, byId)));
+            const remote = data.map((item) => mapGoVideo(item, byId));
+            const remoteById = new Map(remote.map((v) => [v.id, v]));
+            const localReady = catalog.filter((v) => v.status === 'ready' && !remoteById.has(v.id));
+            res.json([...remote, ...localReady]);
             return;
           }
         }
@@ -762,7 +765,9 @@ async function startServer() {
   app.get('/api/admin/videos', requireAdmin, async (_req: Request, res: Response) => {
     if (GO_API_URL && (await isGoApiActive())) {
       try {
-        const goRes = await fetch(`${GO_API_URL}/videos`, {signal: AbortSignal.timeout(2500)});
+        const goRes = await fetch(`${GO_API_URL}/videos?status=all`, {
+          signal: AbortSignal.timeout(2500),
+        });
         if (goRes.ok) {
           const data = (await goRes.json()) as GoApiVideo[];
           if (Array.isArray(data)) {
@@ -783,11 +788,30 @@ async function startServer() {
 
   app.get('/api/admin/queue', requireAdmin, async (_req: Request, res: Response) => {
     const goActive = await isGoApiActive();
+    let queueCatalog = catalog;
+    if (goActive && GO_API_URL) {
+      try {
+        const goRes = await fetch(`${GO_API_URL}/videos?status=all`, {
+          signal: AbortSignal.timeout(2500),
+        });
+        if (goRes.ok) {
+          const data = (await goRes.json()) as GoApiVideo[];
+          if (Array.isArray(data)) {
+            const byId = new Map(catalog.map((v) => [v.id, v]));
+            const remote = data.map((item) => mapGoVideo(item, byId));
+            const remoteIds = new Set(remote.map((v) => v.id));
+            queueCatalog = [...remote, ...catalog.filter((v) => !remoteIds.has(v.id))];
+          }
+        }
+      } catch {
+        goHealthCache = {checkedAt: Date.now(), active: false};
+      }
+    }
     const counts = {
-      pending: catalog.filter((v) => v.status === 'pending').length,
-      processing: catalog.filter((v) => v.status === 'processing').length,
-      ready: catalog.filter((v) => v.status === 'ready').length,
-      failed: catalog.filter((v) => v.status === 'failed').length,
+      pending: queueCatalog.filter((v) => v.status === 'pending').length,
+      processing: queueCatalog.filter((v) => v.status === 'processing').length,
+      ready: queueCatalog.filter((v) => v.status === 'ready').length,
+      failed: queueCatalog.filter((v) => v.status === 'failed').length,
     };
     res.json({
       mode: goActive ? 'external' : 'internal',
@@ -866,7 +890,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/videos', requireAdmin, (req: Request, res: Response) => {
+  app.post('/api/admin/videos', requireAdmin, async (req: Request, res: Response) => {
     const body = req.body ?? {};
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : '';
     if (!title) {
@@ -929,12 +953,29 @@ async function startServer() {
       completions: 0,
     };
 
-    catalog = [newVideo, ...catalog.filter((v) => v.id !== newVideo.id)];
-    saveCatalog(catalog);
-    if (shouldEnqueue) {
-      enqueueVideoJob(newVideo);
+    let createdVideo = newVideo;
+    if (shouldEnqueue && GO_API_URL && (await isGoApiActive())) {
+      try {
+        const goRes = await fetch(`${GO_API_URL}/videos/${encodeURIComponent(id)}/process`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(4000),
+        });
+        if (goRes.ok) {
+          createdVideo = {...newVideo, status: 'processing'};
+        } else {
+          goHealthCache = {checkedAt: Date.now(), active: false};
+        }
+      } catch {
+        goHealthCache = {checkedAt: Date.now(), active: false};
+      }
     }
-    res.status(201).json(newVideo);
+
+    catalog = [createdVideo, ...catalog.filter((v) => v.id !== createdVideo.id)];
+    saveCatalog(catalog);
+    if (shouldEnqueue && createdVideo.status === 'pending') {
+      enqueueVideoJob(createdVideo);
+    }
+    res.status(201).json(createdVideo);
   });
 
   app.post('/api/admin/videos/:id/requeue', requireAdmin, async (req: Request, res: Response) => {

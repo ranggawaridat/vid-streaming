@@ -75,13 +75,14 @@ export function UploadView({
       const presignRes = await axios.post<{
         video_id: string;
         raw_key: string;
+        upload_url: string;
       }>(
         '/api/admin/videos/upload-url',
         {title: title.trim()},
         {headers: {Authorization: `Bearer ${adminToken}`}}
       );
 
-      const {video_id: videoId, raw_key: rawKey} = presignRes.data;
+      const {video_id: videoId, raw_key: rawKey, upload_url: uploadUrl} = presignRes.data;
 
       setJob({
         stage: 'uploading',
@@ -90,6 +91,10 @@ export function UploadView({
         message: 'Menyimpan berkas video...',
       });
 
+      await axios.put(uploadUrl, file, {
+        headers: {'Content-Type': file.type || 'application/octet-stream'},
+        timeout: 120_000,
+      });
       await saveLocalVideoBlob(videoId, file);
 
       setJob({
