@@ -1,0 +1,6 @@
+{
+  "name": "KinoVOD",
+  "description": "Platform Video on Demand (VOD) minimalis dengan pemutar video adaptif, dukungan PWA, dan backend Go terpisah.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

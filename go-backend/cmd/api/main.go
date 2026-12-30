@@ -1,0 +1,218 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/cors"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/redis/go-redis/v9"
+
+	"vod-app/internal/storage"
+)
+
+type App struct {
+	DB       *pgxpool.Pool
+	Redis    *redis.Client
+	S3       *s3.Client
+	Presign  *s3.PresignClient
+	RabbitCh *amqp.Channel
+}
+
+type Video struct {
+	ID        string  `json:"id"`
+	Title     string  `json:"title"`
+	RawKey    string  `json:"raw_key"`
+	HLSURL    *string `json:"hls_url"`
+	Status    string  `json:"status"`
+	CreatedAt string  `json:"created_at"`
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func main() {
+	ctx := context.Background()
+	dbURL := envOr("DATABASE_URL", "postgres://voduser:vodpassword@localhost:5432/vod_db")
+	redisAddr := envOr("REDIS_ADDR", "localhost:6379")
+	rmqURL := envOr("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
+	s3Endpoint := envOr("S3_ENDPOINT", "http://localhost:9000")
+	s3Key := envOr("S3_ACCESS_KEY", "minioadmin")
+	s3Secret := envOr("S3_SECRET_KEY", "minioadmin")
+	dbPool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		log.Fatalf("postgres error: %v", err)
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: redisAddr})
+	s3Client, err := storage.NewS3Client(ctx, s3Endpoint, s3Key, s3Secret)
+	if err != nil {
+		log.Fatalf("s3 error: %v", err)
+	}
+
+	rmqConn, err := amqp.Dial(rmqURL)
+	if err != nil {
+		log.Fatalf("rabbitmq error: %v", err)
+	}
+	rmqCh, _ := rmqConn.Channel()
+	rmqCh.QueueDeclare("video_transcode", true, false, false, false, nil)
+
+	app := &App{
+		DB:       dbPool,
+		Redis:    rdb,
+		S3:       s3Client,
+		Presign:  s3.NewPresignClient(s3Client),
+		RabbitCh: rmqCh,
+	}
+
+	r := chi.NewRouter()
+	r.Use(middleware.Logger, middleware.Recoverer)
+	r.Use(cors.Handler(cors.Options{
+		AllowedOrigins: []string{"http://localhost:5173", "http://localhost:3000"},
+		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedHeaders: []string{"Accept", "Authorization", "Content-Type"},
+	}))
+
+	// Public routes
+	r.Get("/videos", app.ListVideos)
+	r.Get("/videos/{id}", app.GetVideo)
+
+	// Admin routes
+	r.Post("/videos/upload-url", app.CreateUploadURL)
+	r.Post("/videos/{id}/process", app.TriggerTranscode)
+	r.Delete("/videos/{id}", app.DeleteVideo)
+
+	log.Println("API berjalan di :8080")
+	log.Fatal(http.ListenAndServe(":8080", r))
+}
+
+func (a *App) ListVideos(w http.ResponseWriter, r *http.Request) {
+	rows, err := a.DB.Query(r.Context(),
+		"SELECT id, title, raw_key, hls_url, status, created_at::text FROM videos WHERE status='ready' ORDER BY created_at DESC LIMIT 100")
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	defer rows.Close()
+
+	items := make([]Video, 0)
+	for rows.Next() {
+		var v Video
+		rows.Scan(&v.ID, &v.Title, &v.RawKey, &v.HLSURL, &v.Status, &v.CreatedAt)
+		items = append(items, v)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(items)
+}
+
+func (a *App) CreateUploadURL(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Title == "" {
+		http.Error(w, `{"error":"title is required"}`, http.StatusBadRequest)
+		return
+	}
+
+	id := uuid.New().String()
+	rawKey := fmt.Sprintf("raw/%s.mp4", id)
+
+	_, err := a.DB.Exec(r.Context(),
+		"INSERT INTO videos (id, title, raw_key, status) VALUES ($1, $2, $3, 'pending')",
+		id, req.Title, rawKey,
+	)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+
+	presigned, err := a.Presign.PresignPutObject(r.Context(), &s3.PutObjectInput{
+		Bucket: aws.String("videos"),
+		Key:    aws.String(rawKey),
+	}, s3.WithPresignExpires(15*time.Minute))
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{
+		"video_id":   id,
+		"raw_key":    rawKey,
+		"upload_url": presigned.URL,
+	})
+}
+
+func (a *App) TriggerTranscode(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var rawKey string
+	err := a.DB.QueryRow(r.Context(), "SELECT raw_key FROM videos WHERE id=$1", id).Scan(&rawKey)
+	if err != nil {
+		http.Error(w, "Video tidak ditemukan", 404)
+		return
+	}
+
+	payload, _ := json.Marshal(map[string]string{"video_id": id, "raw_key": rawKey})
+	if err := a.RabbitCh.PublishWithContext(r.Context(), "", "video_transcode", false, false, amqp.Publishing{
+		ContentType:  "application/json",
+		DeliveryMode: amqp.Persistent,
+		Body:         payload,
+	}); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	a.DB.Exec(r.Context(), "UPDATE videos SET status='processing' WHERE id=$1", id)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	w.Write([]byte(`{"message":"Video masuk antrean transcoding"}`))
+}
+
+func (a *App) GetVideo(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	cacheKey := "video:" + id
+
+	if cached, err := a.Redis.Get(r.Context(), cacheKey).Result(); err == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(cached))
+		return
+	}
+
+	var v Video
+	err := a.DB.QueryRow(r.Context(),
+		"SELECT id, title, raw_key, hls_url, status, created_at::text FROM videos WHERE id=$1", id,
+	).Scan(&v.ID, &v.Title, &v.RawKey, &v.HLSURL, &v.Status, &v.CreatedAt)
+	if err != nil {
+		http.Error(w, "Not found", 404)
+		return
+	}
+
+	data, _ := json.Marshal(v)
+	a.Redis.Set(r.Context(), cacheKey, data, 10*time.Minute)
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(data)
+}
+
+func (a *App) DeleteVideo(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, err := a.DB.Exec(r.Context(), "DELETE FROM videos WHERE id=$1", id); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	a.Redis.Del(r.Context(), "video:"+id)
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"ok":true}`))
+}
