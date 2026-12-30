@@ -151,6 +151,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    volumes:
+      - web_data:/app/data
     ports:
       - "3000:3000"
 
@@ -176,3 +178,4 @@ volumes:
   minio_data:
   caddy_data:
   caddy_config:
+  web_data:

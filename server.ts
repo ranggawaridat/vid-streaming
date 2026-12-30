@@ -86,6 +86,46 @@ function mapGoVideo(g: GoApiVideo, existingById: Map<string, ServerVideo>): Serv
   };
 }
 
+async function getMergedCatalog(): Promise<ServerVideo[]> {
+  if (!GO_API_URL || !(await isGoApiActive())) return catalog;
+  try {
+    const goRes = await fetch(`${GO_API_URL}/videos?status=all`, {
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!goRes.ok) return catalog;
+    const data = (await goRes.json()) as GoApiVideo[];
+    if (!Array.isArray(data)) return catalog;
+    const byId = new Map(catalog.map((v) => [v.id, v]));
+    const remote = data.map((item) => mapGoVideo(item, byId));
+    const remoteIds = new Set(remote.map((v) => v.id));
+    return [...remote, ...catalog.filter((v) => !remoteIds.has(v.id))];
+  } catch {
+    goHealthCache = {checkedAt: Date.now(), active: false};
+    return catalog;
+  }
+}
+
+async function ensureReadyCatalogVideo(id: string): Promise<ServerVideo | null> {
+  const existing = catalog.find((v) => v.id === id);
+  if (existing) return existing.status === 'ready' ? existing : null;
+  if (!GO_API_URL || !(await isGoApiActive())) return null;
+  try {
+    const goRes = await fetch(`${GO_API_URL}/videos/${encodeURIComponent(id)}`, {
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!goRes.ok) return null;
+    const data = (await goRes.json()) as GoApiVideo;
+    const mapped = mapGoVideo(data, new Map());
+    if (mapped.status !== 'ready') return null;
+    catalog = [...catalog, mapped];
+    saveCatalog(catalog);
+    return mapped;
+  } catch {
+    goHealthCache = {checkedAt: Date.now(), active: false};
+    return null;
+  }
+}
+
 type ThemeMode = 'dark' | 'light';
 type BorderRadiusPreset = 'none' | 'sm' | 'md' | 'lg';
 type FontPreset = 'sans' | 'display' | 'mono';
@@ -731,11 +771,16 @@ async function startServer() {
   });
 
   // Public analytics tracking (minimal, real counters)
-  app.post('/api/videos/:id/view', (req: Request, res: Response) => {
+  app.post('/api/videos/:id/view', async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     const id = req.params.id;
     if (!checkRateLimit(`view:${ip}:${id}`, 20, 60_000)) {
       res.status(429).json({error: 'Terlalu banyak permintaan.'});
+      return;
+    }
+    const video = await ensureReadyCatalogVideo(id);
+    if (!video) {
+      res.status(404).json({error: 'Video tidak ditemukan.'});
       return;
     }
     const idx = catalog.findIndex((v) => v.id === id && v.status === 'ready');
@@ -753,11 +798,16 @@ async function startServer() {
     res.json({ok: true, views: updated.views});
   });
 
-  app.post('/api/videos/:id/watch-time', (req: Request, res: Response) => {
+  app.post('/api/videos/:id/watch-time', async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     const id = req.params.id;
     if (!checkRateLimit(`watch:${ip}:${id}`, 60, 60_000)) {
       res.status(429).json({error: 'Terlalu banyak permintaan.'});
+      return;
+    }
+    const video = await ensureReadyCatalogVideo(id);
+    if (!video) {
+      res.status(404).json({error: 'Video tidak ditemukan.'});
       return;
     }
     const idx = catalog.findIndex((v) => v.id === id && v.status === 'ready');
@@ -882,18 +932,19 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/analytics', requireAdmin, (_req: Request, res: Response) => {
-    const totalVideos = catalog.length;
-    const readyVideos = catalog.filter((v) => v.status === 'ready').length;
-    const draftVideos = catalog.filter((v) => v.status === 'draft').length;
-    const queuedVideos = catalog.filter((v) => v.status === 'pending' || v.status === 'processing').length;
-    const failedVideos = catalog.filter((v) => v.status === 'failed').length;
-    const totalViews = catalog.reduce((sum, v) => sum + (v.views || 0), 0);
-    const totalWatchSec = catalog.reduce((sum, v) => sum + (v.totalWatchSec || 0), 0);
-    const totalCompletions = catalog.reduce((sum, v) => sum + (v.completions || 0), 0);
+  app.get('/api/admin/analytics', requireAdmin, async (_req: Request, res: Response) => {
+    const analyticsCatalog = await getMergedCatalog();
+    const totalVideos = analyticsCatalog.length;
+    const readyVideos = analyticsCatalog.filter((v) => v.status === 'ready').length;
+    const draftVideos = analyticsCatalog.filter((v) => v.status === 'draft').length;
+    const queuedVideos = analyticsCatalog.filter((v) => v.status === 'pending' || v.status === 'processing').length;
+    const failedVideos = analyticsCatalog.filter((v) => v.status === 'failed').length;
+    const totalViews = analyticsCatalog.reduce((sum, v) => sum + (v.views || 0), 0);
+    const totalWatchSec = analyticsCatalog.reduce((sum, v) => sum + (v.totalWatchSec || 0), 0);
+    const totalCompletions = analyticsCatalog.reduce((sum, v) => sum + (v.completions || 0), 0);
     const avgWatchSec = totalViews > 0 ? Math.round(totalWatchSec / totalViews) : 0;
 
-    const topVideos = [...catalog]
+    const topVideos = [...analyticsCatalog]
       .sort((a, b) => (b.views || 0) - (a.views || 0) || (b.totalWatchSec || 0) - (a.totalWatchSec || 0))
       .slice(0, 5)
       .map((v) => ({
