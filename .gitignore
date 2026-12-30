@@ -1,10 +1,33 @@
+# Dependencies
 node_modules/
+
+# Builds and generated output
 build/
 dist/
 coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
-data/
+.vite/
+.cache/
+*.tsbuildinfo
 
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Runtime data
+data/
+*.log
+*.pid
+*.tmp
+
+# Go build artifacts
+*.exe
+*.test
+*.out
+
+# Editor / OS temporary files
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+*.swo
