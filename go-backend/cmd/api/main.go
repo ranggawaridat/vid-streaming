@@ -366,7 +366,51 @@ func (a *App) GetVideo(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) DeleteVideo(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if _, err := a.DB.Exec(r.Context(), "DELETE FROM videos WHERE id=$1", id); err != nil {
+	var rawKey string
+	err := a.DB.QueryRow(r.Context(), "SELECT raw_key FROM videos WHERE id=$1", id).Scan(&rawKey)
+	if err != nil {
+		http.Error(w, "Video tidak ditemukan", http.StatusNotFound)
+		return
+	}
+
+	if rawKey != "" {
+		_, err = a.S3.DeleteObject(r.Context(), &s3.DeleteObjectInput{
+			Bucket: aws.String(a.Bucket),
+			Key:    aws.String(rawKey),
+		})
+		if err != nil {
+			http.Error(w, "Gagal menghapus berkas raw: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	hlsPrefix := "hls/" + id + "/"
+	paginator := s3.NewListObjectsV2Paginator(a.S3, &s3.ListObjectsV2Input{
+		Bucket: aws.String(a.Bucket),
+		Prefix: aws.String(hlsPrefix),
+	})
+	for paginator.HasMorePages() {
+		page, pageErr := paginator.NextPage(r.Context())
+		if pageErr != nil {
+			http.Error(w, "Gagal membaca berkas HLS: "+pageErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, object := range page.Contents {
+			if object.Key == nil {
+				continue
+			}
+			_, deleteErr := a.S3.DeleteObject(r.Context(), &s3.DeleteObjectInput{
+				Bucket: aws.String(a.Bucket),
+				Key:    object.Key,
+			})
+			if deleteErr != nil {
+				http.Error(w, "Gagal menghapus berkas HLS: "+deleteErr.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+	}
+
+	if _, err = a.DB.Exec(r.Context(), "DELETE FROM videos WHERE id=$1", id); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}

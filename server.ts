@@ -1139,6 +1139,7 @@ async function startServer() {
   app.delete('/api/admin/videos/:id', requireAdmin, async (req: Request, res: Response) => {
     const id = req.params.id;
     let deletedRemote = false;
+    let remoteDeleteFailed = false;
     if (GO_API_URL && (await isGoApiActive())) {
       try {
         const goRes = await fetch(`${GO_API_URL}/videos/${encodeURIComponent(id)}`, {
@@ -1146,9 +1147,15 @@ async function startServer() {
           signal: AbortSignal.timeout(4000),
         });
         deletedRemote = goRes.ok;
+        remoteDeleteFailed = !goRes.ok && goRes.status !== 404;
       } catch {
         goHealthCache = {checkedAt: Date.now(), active: false};
+        remoteDeleteFailed = true;
       }
+    }
+    if (remoteDeleteFailed) {
+      res.status(503).json({error: 'API Go tidak tersedia atau gagal menghapus object storage.'});
+      return;
     }
     const exists = catalog.some((v) => v.id === id);
     if (!exists && !deletedRemote) {
