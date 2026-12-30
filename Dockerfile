@@ -4,11 +4,11 @@ COPY package.json bun.lock ./
 RUN npm install --legacy-peer-deps
 COPY . .
 RUN npm run build
+RUN npm prune --omit=dev --legacy-peer-deps
 
 FROM node:22-alpine
 WORKDIR /app
-COPY package.json ./
-RUN npm install --omit=dev --legacy-peer-deps
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY server.ts ./
 ENV NODE_ENV=production
