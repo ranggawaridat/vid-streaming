@@ -187,7 +187,7 @@ const DEFAULT_THEME: ThemeSettings = {
 
 const DEFAULT_SETTINGS: SiteSettings = {
   siteName: 'Vid',
-  siteTagline: 'Video Minimalis',
+  siteTagline: 'Video',
   homeHeading: 'Terbaru',
   emptyText: 'Belum ada video.',
   showBrandDot: true,

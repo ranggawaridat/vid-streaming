@@ -200,7 +200,7 @@ export function SettingsView({
               maxLength={80}
               value={draft.siteTagline}
               onChange={(e) => setDraft({...draft, siteTagline: e.target.value})}
-              placeholder="Video Minimalis"
+              placeholder="Video"
               className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-sm text-zinc-100 focus:outline-none focus:border-zinc-500"
             />
           </div>

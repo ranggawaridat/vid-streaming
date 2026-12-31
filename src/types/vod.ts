@@ -90,7 +90,7 @@ export const DEFAULT_THEME_LIGHT: ThemeSettings = {
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteName: 'Vid',
-  siteTagline: 'Video Minimalis',
+  siteTagline: 'Video',
   homeHeading: 'Terbaru',
   emptyText: 'Belum ada video.',
   showBrandDot: true,
