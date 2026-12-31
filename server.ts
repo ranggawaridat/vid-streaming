@@ -108,7 +108,7 @@ async function getMergedCatalog(): Promise<ServerVideo[]> {
 
 async function ensureReadyCatalogVideo(id: string): Promise<ServerVideo | null> {
   const existing = catalog.find((v) => v.id === id);
-  if (existing) return existing.status === 'ready' ? existing : null;
+  if (existing?.status === 'ready') return existing;
   if (!GO_API_URL || !(await isGoApiActive())) return null;
   try {
     const goRes = await fetch(`${GO_API_URL}/videos/${encodeURIComponent(id)}`, {
@@ -116,9 +116,11 @@ async function ensureReadyCatalogVideo(id: string): Promise<ServerVideo | null> 
     });
     if (!goRes.ok) return null;
     const data = (await goRes.json()) as GoApiVideo;
-    const mapped = mapGoVideo(data, new Map());
+    const mapped = mapGoVideo(data, existing ? new Map([[id, existing]]) : new Map());
     if (mapped.status !== 'ready') return null;
-    catalog = [...catalog, mapped];
+    catalog = existing
+      ? catalog.map((v) => (v.id === id ? mapped : v))
+      : [...catalog, mapped];
     saveCatalog(catalog);
     return mapped;
   } catch {
