@@ -1,4 +1,4 @@
-# Vid — Video Minimalis
+# Vid — Video on Demand Streaming
 
 Vid adalah aplikasi streaming video berbasis React/Vite, Go, PostgreSQL, Redis, RabbitMQ, FFmpeg, dan object storage S3-compatible.
 
