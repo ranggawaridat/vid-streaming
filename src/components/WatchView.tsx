@@ -32,6 +32,7 @@ export function WatchView({
 }: WatchViewProps) {
   const [resolvedSrc, setResolvedSrc] = useState(video.hlsUrl || video.fallbackUrl || '');
   const [blobMissing, setBlobMissing] = useState(false);
+  const blobUrlRef = useRef<string | null>(null);
 
   const countedViewIdRef = useRef<string | null>(null);
 
@@ -45,35 +46,55 @@ export function WatchView({
     }
   }, [video.id, video.status]);
 
+  const loadLocalBlob = useCallback(async () => {
+    if (video.localBlobId) {
+      const blob = await getLocalVideoBlob(video.localBlobId);
+      if (blob) {
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = URL.createObjectURL(blob);
+        setResolvedSrc(blobUrlRef.current);
+        setBlobMissing(false);
+        return;
+      }
+    }
+    if (video.fallbackUrl) {
+      setResolvedSrc(video.fallbackUrl);
+      setBlobMissing(false);
+    } else {
+      setResolvedSrc('');
+      setBlobMissing(true);
+    }
+  }, [video.localBlobId, video.fallbackUrl]);
+
   useEffect(() => {
-    let createdUrl: string | null = null;
+    let cancelled = false;
     setBlobMissing(false);
 
-    if (video.hlsUrl) {
-      setResolvedSrc(video.hlsUrl);
-      return;
-    }
+    const fallback = async () => {
+      if (!cancelled) await loadLocalBlob();
+    };
 
-    if (video.localBlobId) {
-      getLocalVideoBlob(video.localBlobId).then((blob) => {
-        if (blob) {
-          createdUrl = URL.createObjectURL(blob);
-          setResolvedSrc(createdUrl);
-        } else if (video.fallbackUrl) {
-          setResolvedSrc(video.fallbackUrl);
-        } else {
-          setResolvedSrc('');
-          setBlobMissing(true);
-        }
-      });
-    } else if (video.fallbackUrl) {
-      setResolvedSrc(video.fallbackUrl);
+    if (video.hlsUrl) {
+      fetch(video.hlsUrl, {cache: 'no-store'})
+        .then((res) => {
+          if (!cancelled && res.ok) setResolvedSrc(video.hlsUrl);
+          else fallback();
+        })
+        .catch(fallback);
+    } else {
+      fallback();
     }
 
     return () => {
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
+      cancelled = true;
     };
-  }, [video.id, video.hlsUrl, video.localBlobId, video.fallbackUrl]);
+  }, [video.id, video.hlsUrl, loadLocalBlob]);
+
+  useEffect(() => {
+    return () => {
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    };
+  }, []);
 
   const handleProgress = useCallback(
     (timeSec: number) => {
@@ -111,6 +132,7 @@ export function WatchView({
               title={video.title}
               initialTimeSec={initialTimeSec}
               onProgress={handleProgress}
+              onFatalError={loadLocalBlob}
             />
           )}
 

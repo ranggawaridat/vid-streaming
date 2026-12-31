@@ -26,6 +26,7 @@ interface HLSPlayerProps {
   initialTimeSec?: number;
   onProgress?: (timeSec: number, durationSec: number) => void;
   onStreamInfo?: (info: {activeQuality: string; engine: string}) => void;
+  onFatalError?: () => void;
   theaterMode?: boolean;
   onToggleTheater?: () => void;
 }
@@ -39,6 +40,7 @@ export function HLSPlayer({
   initialTimeSec = 0,
   onProgress,
   onStreamInfo,
+  onFatalError,
   theaterMode = false,
   onToggleTheater,
 }: HLSPlayerProps) {
@@ -133,6 +135,7 @@ export function HLSPlayer({
             'Stream HLS tidak dapat dijangkau. Periksa koneksi internet atau konfigurasi CORS pada MinIO/S3.'
           );
           setIsBuffering(false);
+          onFatalError?.();
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
         } else {
@@ -157,7 +160,7 @@ export function HLSPlayer({
         window.clearTimeout(hideTimerRef.current);
       }
     };
-  }, [src, isHlsSource, retrySeed, onStreamInfo]);
+  }, [src, isHlsSource, retrySeed, onStreamInfo, onFatalError]);
 
   useEffect(() => {
     const onFsChange = () => {
