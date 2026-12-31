@@ -1,76 +1,73 @@
 # Vid — Video Minimalis
 
-Vid adalah aplikasi streaming video berbasis React, Express/Node.js, Go, PostgreSQL, Redis, RabbitMQ, dan object storage S3-compatible. Aplikasi mendukung upload video, antrean transcoding FFmpeg menjadi HLS, playback HLS, analytics tayangan, autentikasi admin, pengaturan situs, serta tampilan PWA.
+Vid adalah aplikasi streaming video berbasis React/Vite, Go, PostgreSQL, Redis, RabbitMQ, FFmpeg, dan object storage S3-compatible.
+
+Backend runtime sepenuhnya Go. Express/Node.js tidak digunakan. Node.js hanya dipakai sebagai build tool untuk menghasilkan frontend React static.
 
 ## Arsitektur
 
 ```text
 Browser / PWA
    |
-   | HTTP
    v
-Caddy :80/:443 -> Express/Node :3000
-                    |
-                    | REST
-                    v
-               Go API :8080
-                    |
-       +------------+------------+
-       |            |            |
- PostgreSQL      Redis      RabbitMQ
-       |                         |
-       +-----------+-------------+
-                   |
-              Go Worker
-                   |
-         FFmpeg -> HLS .m3u8/.ts
-                   |
-         S3-compatible storage
+Caddy :80/:443
+   |
+   v
+Go Web Server :3000
+   - menyajikan React static
+   - auth admin
+   - settings
+   - catalog
+   - analytics
+   - HLS proxy
+   - bridge ke Go API
+   |
+   v
+Go API :8080
+   - video metadata
+   - presigned upload URL
+   - progress
+   - cancel/delete
+   - playlist HLS
+   - trigger transcoding
+   |
+   +--> PostgreSQL
+   +--> Redis
+   +--> RabbitMQ
+   +--> S3-compatible storage
+             |
+             v
+       Go Worker
+             - mengambil raw MP4
+             - FFmpeg -> HLS
+             - upload .m3u8/.ts
+             - update database ready
 ```
 
-- **React/Vite**: UI publik, halaman watch, admin, upload, analytics, dan PWA.
-- **Express/Node**: SPA hosting, auth admin, settings, katalog publik, analytics count, HLS proxy, serta bridge ke Go API.
-- **Go API**: metadata video, presigned upload URL, progress, cancel, delete, playlist HLS, dan trigger transcoding.
-- **Go Worker**: mengambil raw video, menjalankan FFmpeg, mengunggah hasil HLS ke object storage, lalu memperbarui database.
-- **PostgreSQL**: metadata video/status.
-- **Redis**: progress dan cancellation signal.
-- **RabbitMQ**: antrean `video_transcode`.
-- **S3-compatible**: raw MP4 dan hasil HLS.
-- **Caddy**: reverse proxy HTTP/HTTPS ke Express.
+## Komponen
 
-## Teknologi
+- **React/Vite**: frontend public/admin/PWA.
+- **Go Web Server**: static hosting, `/api`, auth, settings, catalog, count, HLS proxy.
+- **Go API**: video metadata, presigned upload, progress, cancel/delete, HLS.
+- **Go Worker**: FFmpeg transcoding dan upload HLS.
+- **PostgreSQL**: metadata/status video.
+- **Redis**: progress/cancel signal.
+- **RabbitMQ**: queue `video_transcode`.
+- **S3-compatible**: raw MP4 dan HLS.
+- **Caddy**: reverse proxy HTTP/HTTPS.
 
-- React 19, TypeScript, Vite 8
-- Express 4
-- HLS.js
-- Tailwind CSS 4
-- Axios
-- Go/Chi
-- PostgreSQL 16
-- Redis 7
-- RabbitMQ
-- FFmpeg
-- AWS SDK Go untuk S3-compatible storage
-- Docker Compose
-- Caddy 2
-
-## Struktur Proyek
+## Struktur
 
 ```text
 .
-├── src/
-│   ├── App.tsx                 # Routing SPA dan data katalog
-│   ├── components/
-│   │   ├── AdminPanel.tsx      # Admin, upload, queue, analytics
-│   │   ├── HLSPlayer.tsx       # Pemutar HLS/HTML5
-│   │   ├── UploadView.tsx      # Upload presigned
-│   │   └── WatchView.tsx       # Watch + count tayangan
-│   └── types/vod.ts
-├── server.ts                   # Express API, auth, catalog, analytics
+├── src/                         React frontend
 ├── go-backend/
-│   ├── cmd/api/main.go         # Go REST API
-│   ├── cmd/worker/main.go      # FFmpeg worker
-│   └── internal/storage/s3.go  # S3 client
+│   ├── cmd/
+│   │   ├── api/main.go          Go API video
+│   │   ├── web/main.go          Go web/API frontend server
+│   │   └── worker/main.go       FFmpeg worker
+│   └── internal/storage/s3.go
+├── Dockerfile                   Node build stage + Go web runtime
 ├── docker-compose.yml
 ├── Caddyfile
 ├── .env.example
@@ -79,99 +76,97 @@ Caddy :80/:443 -> Express/Node :3000
 
 ## Persyaratan
 
-- Node.js 22 atau lebih baru
-- npm
-- Docker dan Docker Compose
-- FFmpeg tersedia di worker container
-- PostgreSQL/Redis/RabbitMQ dapat dijalankan melalui Compose
-- Object storage S3-compatible:
-  - MinIO untuk lokal
-  - Backblaze B2/S3-compatible untuk produksi
+- Go 1.27+
+- Node.js 22+ untuk build frontend
+- Docker / Docker Compose
+- FFmpeg pada worker container
+- PostgreSQL, Redis, RabbitMQ
+- S3-compatible storage
 
-## Konfigurasi Environment
+## Environment
 
-Salin `.env.example` menjadi `.env`, lalu isi nilai yang sesuai.
+Salin `.env.example` menjadi `.env`.
 
 ```bash
 cp .env.example .env
 ```
 
-### Express/Node
+### Go Web Server
 
 | Variable | Default | Keterangan |
 |---|---|---|
-| `PORT` | `3000` | Port Express |
-| `NODE_ENV` | `development` | `development` atau `production` |
-| `SESSION_SECRET` | random | Secret JWT/session; produksi wajib diisi |
-| `DISABLE_HMR` | `false` | Matikan HMR dev |
-| `ADMIN_PASSWORD` | kosong | Password admin; wajib untuk `/admin` |
-| `GO_API_URL` | `http://localhost:8080` | URL Go API |
-| `GEMINI_API_KEY` | kosong | API key Gemini, jika digunakan |
-| `APP_URL` | kosong | URL aplikasi |
-| `DOMAIN` | `http://localhost` | Domain Caddy |
-| `PUBLIC_S3_URL` | kosong | Public origin object storage |
-| `S3_ENDPOINT` | kosong | Endpoint storage internal |
-| `S3_BUCKET` | kosong | Nama bucket |
+| `PORT` | `3000` | Port Go web server |
+| `GO_API_URL` | `http://localhost:8080` | Go API video |
+| `SESSION_SECRET` | random | Secret HMAC token |
+| `ADMIN_PASSWORD` | kosong | Password admin |
+| `DATA_DIR` | `./data` lokal, `/app/data` Docker | Catalog/settings JSON |
+| `DIST_DIR` | `./dist` lokal, `/app/dist` Docker | React static |
+| `PUBLIC_S3_URL` | kosong | Public S3 origin |
+| `S3_ENDPOINT` | kosong | S3 endpoint |
+| `S3_BUCKET` | kosong | Bucket |
 
-### Go API/Worker
+### Go API / Worker
 
 | Variable | Default | Keterangan |
 |---|---|---|
 | `DATABASE_URL` | localhost PostgreSQL | DSN PostgreSQL |
 | `REDIS_ADDR` | `localhost:6379` | Redis |
-| `RABBITMQ_URL` | localhost RabbitMQ | AMQP URL |
-| `S3_ENDPOINT` | `http://localhost:9000` | S3 endpoint internal |
-| `PUBLIC_S3_URL` | sama dengan `S3_ENDPOINT` | Public endpoint untuk presign |
+| `RABBITMQ_URL` | localhost RabbitMQ | RabbitMQ AMQP |
+| `S3_ENDPOINT` | `http://localhost:9000` | S3 internal |
+| `PUBLIC_S3_URL` | sama dengan endpoint | Public S3 |
 | `S3_ACCESS_KEY` | `minioadmin` | Access key |
 | `S3_SECRET_KEY` | `minioadmin` | Secret key |
 | `S3_BUCKET` | `videos` | Bucket |
 | `S3_REGION` | `us-east-1` | Region |
 
-### Docker Compose
-
-| Variable | Default |
-|---|---|
-| `POSTGRES_USER` | `voduser` |
-| `POSTGRES_PASSWORD` | `vodpassword` |
-| `POSTGRES_DB` | `vod_db` |
-| `RABBITMQ_DEFAULT_USER` | `voduser` |
-| `RABBITMQ_DEFAULT_PASS` | `vodpassword` |
-| `RABBITMQ_ERLANG_COOKIE` | `vid-rabbitmq-cookie` |
-
 ## Menjalankan Lokal
 
-### 1. Jalankan infrastruktur
+### 1. Infrastruktur
 
 ```bash
 docker compose up -d postgres redis rabbitmq
 ```
 
-### 2. Jalankan Go API dan Worker
+### 2. Go API
 
 ```bash
 cd go-backend
 go run ./cmd/api
+```
+
+### 3. Go Worker
+
+```bash
+cd go-backend
 go run ./cmd/worker
 ```
 
-Gunakan terminal terpisah untuk API dan worker.
-
-### 3. Jalankan Express + React
+### 4. Go Web/API Server
 
 ```bash
-npm install
+npm run dev:api
+```
+
+Server Go web berjalan pada `http://localhost:3000`.
+
+### 5. Vite Frontend Dev
+
+```bash
 npm run dev
 ```
 
-URL default:
+Vite berjalan pada `http://localhost:5173`. `/api` diproxy ke Go web pada port 3000.
 
-- Web/Express: `http://localhost:3000`
-- Go API: `http://localhost:8080`
-- RabbitMQ management: `http://localhost:15672`
-- PostgreSQL: `localhost:5432`
-- Redis: `localhost:6379`
+Untuk production static:
 
-## Menjalankan dengan Docker Compose
+```bash
+npm run build
+npm run start
+```
+
+`npm run start` menjalankan Go web server, bukan Express.
+
+## Docker Compose
 
 ```bash
 docker compose up -d --build
@@ -182,295 +177,209 @@ Service:
 - `postgres`
 - `redis`
 - `rabbitmq`
-- `api`
-- `worker`
-- `web`
+- `api` — Go API
+- `worker` — Go worker
+- `web` — Go web server
 - `caddy`
 
-Web dapat diakses melalui:
+Web:
 
 - `http://localhost` melalui Caddy
-- `http://localhost:3000` langsung ke Express
+- `http://localhost:3000` langsung Go web
 
-Untuk rebuild hanya web:
+Docker `web` memakai Go runtime. Node hanya digunakan pada build stage untuk menghasilkan `dist`.
 
-```bash
-docker compose up -d --build web
+## Alur Upload
+
+1. Admin login.
+2. Frontend `POST /api/admin/videos/upload-url`.
+3. Go web memanggil Go API `POST /videos/upload-url`.
+4. Go API membuat DB record `pending` dan presigned PUT.
+5. Browser upload raw MP4 langsung ke S3.
+6. Frontend `POST /api/admin/videos` dengan `enqueue: true`.
+7. Go web menyimpan metadata lokal dan memanggil Go API `POST /videos/:id/process`.
+8. Go API publish RabbitMQ `video_transcode`.
+9. Go worker mengambil raw.
+10. FFmpeg menghasilkan HLS.
+11. Worker upload `.m3u8`/`.ts`.
+12. Worker update PostgreSQL `ready`.
+13. Public catalog merge Go API ready + local ready.
+
+## Playback HLS
+
+Halaman watch menggunakan:
+
+```text
+/api/videos/:id/hls
 ```
 
-## Alur Upload dan Transcoding
+Go web:
 
-1. Admin membuka `/admin` dan login.
-2. Frontend meminta presigned upload URL dari:
-   - `POST /api/admin/videos/upload-url`
-   - Node meneruskan ke Go `POST /videos/upload-url` jika Go aktif.
-3. Browser mengunggah raw file langsung ke object storage menggunakan `PUT upload_url`.
-4. Frontend menyimpan blob lokal untuk fallback browser.
-5. Frontend membuat metadata melalui `POST /api/admin/videos` dengan `enqueue: true`.
-6. Node membuat record pending dan memasukkan job ke antrean internal/Go.
-7. Go API mengirim job ke RabbitMQ.
-8. Worker mengambil raw MP4 dari S3.
-9. FFmpeg menghasilkan HLS:
-   - `index.m3u8`
-   - `index0.ts`, `index1.ts`, dst.
-10. Worker mengunggah hasil HLS ke bucket.
-11. Worker memperbarui database menjadi `ready`.
-12. Public catalog menampilkan video.
-13. Halaman watch mengambil playlist dari `/api/videos/:id/hls`.
-14. Node mengambil playlist Go dan mengganti URL segmen S3 dengan `/api/videos/:id/hls-proxy`.
-15. HLS.js memutar playlist/segmen melalui same-origin proxy.
+1. Memanggil Go API `/videos/:id/hls`.
+2. Membaca playlist.
+3. Mengganti URL segmen S3 dengan same-origin proxy.
+4. Mengembalikan playlist `application/vnd.apple.mpegurl`.
+
+Segmen diambil melalui:
+
+```text
+/api/videos/:id/hls-proxy?url=<encoded-s3-url>
+```
+
+Proxy membatasi URL ke origin `PUBLIC_S3_URL`/`S3_ENDPOINT` dan path `/<S3_BUCKET>/`.
 
 ## Count Tayangan
-
-Count tayangan dihitung ketika halaman watch dibuka:
 
 ```text
 POST /api/videos/:id/view
 ```
 
-Saat ini definisinya adalah “halaman watch dibuka”, bukan:
+Count bertambah ketika halaman watch dibuka. Definisi saat ini:
 
-- unique visitor
-- video benar-benar diputar
-- playback mencapai durasi tertentu
-- viewer unik per IP
+- bukan unique visitor
+- bukan “video benar-benar diputar”
+- bukan durasi playback
+- satu mount halaman watch dihitung sekali
+- refresh/membuka ulang dihitung lagi
+- rate limit 20 request/IP/video/60 detik
 
-Satu mount halaman watch dihitung sekali. Refresh atau membuka ulang halaman menghitung tayangan baru. Endpoint memiliki rate limit 20 request per IP/video per 60 detik.
+Jika local catalog masih `pending` tetapi Go API `ready`, Go web menyinkronkan status dari Go lalu menaikkan count.
 
-Jika katalog lokal menyimpan video sebagai `pending` tetapi Go API menyatakan `ready`, endpoint count menyinkronkan status/metadata dari Go, lalu menaikkan count.
-
-## Routing Frontend
+## Frontend Routes
 
 | Route | Keterangan |
 |---|---|
-| `/` | Beranda/public catalog |
-| `/koleksi` | Koleksi/bookmark lokal |
-| `/watch/:id` | Halaman watch |
-| `/admin` | Admin panel |
+| `/` | Beranda |
+| `/koleksi` | Bookmark lokal |
+| `/watch/:id` | Watch |
+| `/admin` | Admin |
 
-## Endpoint Express/Node
+## Go Web API
 
-Base URL default: `http://localhost:3000`
+Base URL: `http://localhost:3000`
 
 ### Auth
 
 | Method | Endpoint | Auth | Keterangan |
 |---|---|---|---|
-| `GET` | `/api/auth/status` | - | Status auth admin |
-| `POST` | `/api/auth/login` | - | Login; body `{password}` |
-| `POST` | `/api/auth/logout` | Bearer | Logout/invalidate token |
-
-Login berhasil mengembalikan token Bearer dan expiry. Token dikirim pada header:
-
-```http
-Authorization: Bearer <token>
-```
+| `GET` | `/api/auth/status` | - | Status auth |
+| `POST` | `/api/auth/login` | - | Body `{password}` |
+| `POST` | `/api/auth/logout` | Bearer | Revoke token |
 
 ### Settings
 
 | Method | Endpoint | Auth | Keterangan |
 |---|---|---|---|
-| `GET` | `/api/settings` | - | Ambil settings situs |
-| `PATCH` | `/api/admin/settings` | Bearer admin | Update settings situs |
+| `GET` | `/api/settings` | - | Settings situs |
+| `PATCH` | `/api/admin/settings` | Bearer admin | Update settings |
 
 ### Public Video
 
 | Method | Endpoint | Auth | Keterangan |
 |---|---|---|---|
-| `GET` | `/api/videos` | - | Catalog video ready; menggabungkan Go/local |
-| `GET` | `/api/videos/:id/hls` | - | Playlist HLS Go yang telah ditulis ulang |
-| `GET` | `/api/videos/:id/hls-proxy` | - | Proxy segmen S3 same-origin; query `url` |
-| `POST` | `/api/videos/:id/view` | - | Tambah count tayangan |
+| `GET` | `/api/videos` | - | Catalog ready |
+| `GET` | `/api/videos/:id/hls` | - | Playlist HLS |
+| `GET` | `/api/videos/:id/hls-proxy` | - | Proxy segmen S3 |
+| `POST` | `/api/videos/:id/view` | - | Tambah count |
 
-Contoh playlist:
-
-```text
-GET /api/videos/593f35f6-48b9-419d-a1af-adcf108f3586/hls
-```
-
-Contoh proxy segmen:
-
-```text
-GET /api/videos/<id>/hls-proxy?url=<URL_S3_TERENCODE>
-```
-
-### Admin Video
+### Admin
 
 | Method | Endpoint | Auth | Keterangan |
 |---|---|---|---|
-| `GET` | `/api/admin/videos` | Bearer admin | Catalog admin, termasuk status queue |
-| `GET` | `/api/admin/queue` | Bearer admin | Status antrean internal/Go |
-| `GET` | `/api/admin/analytics` | Bearer admin | Total watch dan watch per video |
-| `POST` | `/api/admin/videos/upload-url` | Bearer admin | Presign upload; body `{title}` |
-| `POST` | `/api/admin/videos` | Bearer admin | Create metadata; body video + `enqueue` |
-| `POST` | `/api/admin/videos/:id/requeue` | Bearer admin | Requeue video |
-| `POST` | `/api/admin/videos/:id/cancel` | Bearer admin | Cancel processing |
+| `GET` | `/api/admin/videos` | Bearer admin | Semua video |
+| `GET` | `/api/admin/queue` | Bearer admin | Queue/status |
+| `GET` | `/api/admin/analytics` | Bearer admin | Analytics watch |
+| `POST` | `/api/admin/videos/upload-url` | Bearer admin | Body `{title}` |
+| `POST` | `/api/admin/videos` | Bearer admin | Create metadata |
+| `POST` | `/api/admin/videos/:id/requeue` | Bearer admin | Requeue |
+| `POST` | `/api/admin/videos/:id/cancel` | Bearer admin | Cancel |
 | `PATCH` | `/api/admin/videos/:id` | Bearer admin | Update title/status |
-| `DELETE` | `/api/admin/videos/:id` | Bearer admin | Hapus metadata/object storage |
+| `DELETE` | `/api/admin/videos/:id` | Bearer admin | Delete video |
 
-### SPA
+## Go API
 
-| Method | Endpoint | Keterangan |
-|---|---|---|
-| `GET` | `*` | SPA fallback, hanya pada development/production non-API |
-
-## Endpoint Go API
-
-Base URL default: `http://localhost:8080`
-
-### Public
+Base URL: `http://localhost:8080`
 
 | Method | Endpoint | Keterangan |
 |---|---|---|
-| `GET` | `/videos` | Catalog ready; `?status=all` untuk semua status |
-| `GET` | `/videos/:id` | Detail video |
-| `GET` | `/videos/:id/progress` | Progress Redis |
-| `GET` | `/videos/:id/hls` | Playlist HLS dari object storage |
+| `GET` | `/videos` | Ready; `?status=all` semua |
+| `GET` | `/videos/:id` | Detail |
+| `GET` | `/videos/:id/progress` | Progress Redis/DB |
+| `GET` | `/videos/:id/hls` | Playlist HLS |
+| `POST` | `/videos/upload-url` | Body `{title}`; pending + presigned PUT |
+| `POST` | `/videos/:id/process` | Publish RabbitMQ |
+| `POST` | `/videos/:id/cancel` | Cancel |
+| `DELETE` | `/videos/:id` | Delete DB/raw/HLS |
 
-### Admin/Internal
+Go API saat ini tidak memiliki auth middleware. Batasi Go API ke jaringan internal.
 
-Go API saat ini tidak memiliki auth middleware sendiri. Endpoint admin/internal sebaiknya hanya diakses dari Node/bridge atau jaringan internal.
-
-| Method | Endpoint | Keterangan |
-|---|---|---|
-| `POST` | `/videos/upload-url` | Create pending DB record + presigned PUT |
-| `POST` | `/videos/:id/process` | Trigger transcode; body `{raw_key}` |
-| `POST` | `/videos/:id/cancel` | Cancel processing |
-| `DELETE` | `/videos/:id` | Hapus DB/object HLS/raw |
-
-Contoh request Go upload URL:
-
-```json
-POST /videos/upload-url
-Content-Type: application/json
-
-{"title":"Judul Video"}
-```
-
-Response:
-
-```json
-{
-  "video_id": "uuid",
-  "raw_key": "raw/uuid.mp4",
-  "upload_url": "https://..."
-}
-```
-
-Contoh trigger process:
-
-```json
-POST /videos/<id>/process
-Content-Type: application/json
-
-{"raw_key":"raw/<id>.mp4"}
-```
-
-## Response/Status Penting
+## Status
 
 | Status | Keterangan |
 |---|---|
-| `200` | Berhasil |
-| `400` | Request/body/query tidak valid |
-| `401` | Auth admin tidak valid |
-| `404` | Video/resource tidak ditemukan |
-| `429` | Rate limit auth/view terlampaui |
-| `503` | Go API/storage/service tidak tersedia |
+| `pending` | Menunggu queue |
+| `processing` | Sedang FFmpeg |
+| `ready` | HLS tersedia |
+| `failed` | Gagal |
+| `canceled` | Dibatalkan |
+| `draft` | Draft lokal |
 
-## Status Video
-
-| Status | Keterangan |
-|---|---|
-| `pending` | Menunggu antrean |
-| `processing` | Sedang transcoding |
-| `ready` | HLS tersedia dan dapat diputar |
-| `failed` | Transcoding gagal |
-| `canceled` | Diproses dibatalkan |
-
-## S3 / CORS
-
-Playlist HLS berisi URL segmen S3 signed. Browser dapat mengalami CORS jika segmen S3 tidak mengizinkan origin aplikasi.
-
-Node menyediakan `/api/videos/:id/hls-proxy` untuk menghindari CORS browser dengan mengambil segmen signed dari server Node. Proxy membatasi URL ke:
-
-- origin `PUBLIC_S3_URL` atau `S3_ENDPOINT`
-- path `/<S3_BUCKET>/`
-
-Untuk produksi dengan S3/B2:
-
-- bucket harus memiliki object S3-compatible yang benar
-- signed URL harus valid
-- `PUBLIC_S3_URL` harus sama dengan origin yang muncul pada playlist
-- `S3_BUCKET` harus sesuai bucket
-- CORS bucket dapat dikonfigurasi jika browser mengakses S3 langsung
-
-## Build dan Validasi
+## Build / Validasi
 
 ```bash
 npm run lint
 npm run build
+cd go-backend
+go test ./...
+go vet ./...
 ```
 
-`npm run lint` menjalankan `tsc --noEmit`.
+`npm run lint` menjalankan TypeScript check.
 
-`npm run build` membuat output Vite ke `dist/`.
+`npm run build` menghasilkan React `dist`.
+
+`go test ./...` menguji/compile seluruh Go package.
 
 ## Troubleshooting
 
-### Browser menampilkan “Berkas video tidak dapat diputar”
+### Browser tidak dapat memutar video
 
-Periksa:
-
-- URL sumber adalah `/api/videos/:id/hls`
-- playlist mengembalikan `Content-Type: application/vnd.apple.mpegurl`
-- playlist berisi segmen `.ts`
-- segmen proxy mengembalikan `206`/`200`
-- Go API aktif
-- video status Go API adalah `ready`
+- `/api/videos/:id/hls` mengembalikan `200`
+- Content-Type playlist adalah `application/vnd.apple.mpegurl`
+- Go API video status `ready`
+- `/hls-proxy` segmen mengembalikan `200`/`206`
+- signed URL S3 masih valid
 
 ### Count tidak bertambah
 
-Periksa:
-
 - `POST /api/videos/:id/view` mengembalikan `200`
-- Go API detail video mengembalikan `status: ready`
-- katalog lokal dapat disinkronkan
-- rate limit belum mencapai 20 request/60 detik
-- browser tidak memblokir request
+- Go API detail status `ready`
+- rate limit belum 20 request/60 detik
+- catalog local dapat disinkronkan
 
-### HLS/CORS gagal
+### CORS S3
 
-Periksa:
+Go web proxy menghindari CORS browser. Pastikan:
 
-- `PUBLIC_S3_URL` dan `S3_ENDPOINT`
-- `S3_BUCKET`
-- signed URL segmen masih berlaku
-- `/hls-proxy` mengembalikan `206`
-- object storage dapat dijangkau dari container `web`
+- `PUBLIC_S3_URL`/`S3_ENDPOINT` sesuai origin playlist
+- `S3_BUCKET` sesuai bucket
+- signed URL dapat dijangkau dari container `web`
+- proxy URL tidak keluar dari origin/bucket yang diizinkan
 
 ### Worker tidak memproses
 
-Periksa:
-
-- PostgreSQL healthy
-- Redis healthy
-- RabbitMQ healthy
+- PostgreSQL/Redis/RabbitMQ healthy
 - worker container running
 - queue `video_transcode` tersedia
-- FFmpeg tersedia pada worker
 - raw object ada pada bucket
+- FFmpeg tersedia pada worker
 
 ## Keamanan
 
-- Jangan commit `.env`, access key, secret key, atau password.
-- Gunakan `SESSION_SECRET` kuat pada produksi.
-- Gunakan password admin kuat.
-- Batasi Go API hanya ke jaringan internal jika memungkinkan.
-- Gunakan HTTPS/Caddy pada produksi.
-- Batasi CORS origin Go API.
-- Jangan expose secret storage ke browser.
-- Presigned upload URL bersifat sementara.
-
-## Lisensi
-
-Tambahkan lisensi proyek jika diperlukan.
+- Jangan commit `.env`, access key, secret key, password.
+- Gunakan `SESSION_SECRET` kuat.
+- Gunakan `ADMIN_PASSWORD` kuat.
+- Batasi Go API ke internal network.
+- Gunakan HTTPS/Caddy production.
+- Jangan expose S3 secret ke browser.
+- Presigned URL bersifat sementara.

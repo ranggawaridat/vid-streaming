@@ -1,20 +1,26 @@
-FROM node:22-alpine AS builder
+FROM node:22-alpine AS frontend-builder
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN npm install --legacy-peer-deps
 COPY . .
 RUN npm run build
-RUN npm prune --omit=dev --legacy-peer-deps
 
-FROM node:22-alpine
+FROM golang:1.27-alpine AS go-builder
 WORKDIR /app
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/package.json ./package.json
-COPY server.ts ./
-ENV NODE_ENV=production
+COPY go-backend/go.mod go-backend/go.sum ./
+RUN go mod download
+COPY go-backend ./
+RUN CGO_ENABLED=0 GOOS=linux go build -o /web ./cmd/web
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates wget
+WORKDIR /app
+COPY --from=go-builder /web ./web
+COPY --from=frontend-builder /app/dist ./dist
+ENV DATA_DIR=/app/data
+ENV DIST_DIR=/app/dist
 ENV PORT=3000
 EXPOSE 3000
 HEALTHCHECK --interval=5s --timeout=5s --retries=30 \
-  CMD wget -q -O /dev/null http://127.0.0.1:3000/ || exit 1
-CMD ["npm", "run", "start"]
+  CMD wget -q -O /dev/null http://127.0.0.1:3000/api/settings || exit 1
+CMD ["/app/web"]
