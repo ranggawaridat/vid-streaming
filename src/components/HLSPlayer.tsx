@@ -65,7 +65,7 @@ export function HLSPlayer({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [retrySeed, setRetrySeed] = useState(0);
 
-  const isHlsSource = src.includes('.m3u8');
+  const isHlsSource = src.includes('.m3u8') || /\/hls(?:[/?#]|$)/i.test(src);
 
   const scheduleHideControls = useCallback(() => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
