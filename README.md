@@ -2,12 +2,10 @@
 
 Vid adalah aplikasi streaming video berbasis React/Vite, Go, PostgreSQL, Redis, RabbitMQ, FFmpeg, dan object storage S3-compatible.
 
-Backend runtime sepenuhnya Go. Express/Node.js tidak digunakan. Node.js hanya dipakai sebagai build tool untuk menghasilkan frontend React static.
-
 ## Arsitektur
 
 ```text
-Browser / PWA
+Browser/PWA
    |
    v
 Caddy :80/:443
