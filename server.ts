@@ -774,14 +774,88 @@ async function startServer() {
         res.status(goRes.status).json({error: 'Playlist HLS tidak tersedia.'});
         return;
       }
-      const body = await goRes.arrayBuffer();
+      const playlist = await goRes.text();
+      const storageUrl = process.env.PUBLIC_S3_URL || process.env.S3_ENDPOINT || '';
+      const storageBucket = process.env.S3_BUCKET || '';
+      let storageOrigin = '';
+      try {
+        storageOrigin = new URL(storageUrl).origin;
+      } catch {
+        storageOrigin = '';
+      }
+      const id = encodeURIComponent(req.params.id);
+      const body = playlist
+        .split(/\r?\n/)
+        .map((line) => {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith('#')) return line;
+          try {
+            const parsed = new URL(trimmed);
+            const pathPrefix = `/${storageBucket}/`;
+            if (
+              storageOrigin &&
+              parsed.origin === storageOrigin &&
+              storageBucket &&
+              parsed.pathname.startsWith(pathPrefix)
+            ) {
+              return `/api/videos/${id}/hls-proxy?url=${encodeURIComponent(trimmed)}`;
+            }
+          } catch {
+            // Keep relative playlist entries unchanged.
+          }
+          return line;
+        })
+        .join('\n');
       res
         .status(200)
         .set('Content-Type', 'application/vnd.apple.mpegurl')
         .set('Cache-Control', 'no-store')
-        .send(Buffer.from(body));
+        .send(body);
     } catch {
       res.status(503).json({error: 'API Go tidak tersedia.'});
+    }
+  });
+
+  app.get('/api/videos/:id/hls-proxy', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const storageUrl = process.env.PUBLIC_S3_URL || process.env.S3_ENDPOINT || '';
+    const storageBucket = process.env.S3_BUCKET || '';
+    try {
+      const parsed = new URL(rawUrl);
+      const configured = new URL(storageUrl);
+      const pathPrefix = `/${storageBucket}/`;
+      if (
+        parsed.origin !== configured.origin ||
+        !storageBucket ||
+        !parsed.pathname.startsWith(pathPrefix)
+      ) {
+        res.status(400).json({error: 'URL media tidak valid.'});
+        return;
+      }
+      const upstream = await fetch(parsed, {
+        headers: typeof req.headers.range === 'string' ? {Range: req.headers.range} : undefined,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status).json({error: 'Segmen video tidak tersedia.'});
+        return;
+      }
+      const contentType = upstream.headers.get('content-type');
+      const contentLength = upstream.headers.get('content-length');
+      const contentRange = upstream.headers.get('content-range');
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      const etag = upstream.headers.get('etag');
+      const lastModified = upstream.headers.get('last-modified');
+      if (contentType) res.set('Content-Type', contentType);
+      if (contentLength) res.set('Content-Length', contentLength);
+      if (contentRange) res.set('Content-Range', contentRange);
+      if (acceptRanges) res.set('Accept-Ranges', acceptRanges);
+      if (etag) res.set('ETag', etag);
+      if (lastModified) res.set('Last-Modified', lastModified);
+      res.set('Cache-Control', 'public, max-age=3600');
+      res.status(upstream.status).send(Buffer.from(await upstream.arrayBuffer()));
+    } catch {
+      res.status(503).json({error: 'Segmen video tidak dapat dijangkau.'});
     }
   });
 
