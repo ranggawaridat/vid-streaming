@@ -204,7 +204,7 @@ func processVideo(ctx context.Context, s3c *s3.Client, db *pgxpool.Pool, rdb *re
 
 	playlistPath := filepath.Join(hlsDir, "index.m3u8")
 	cmd := exec.CommandContext(processCtx, "ffmpeg", "-i", inputPath,
-		"-vf", "scale=-2:720",
+		"-vf", "scale='if(gt(ih,720),-2,iw)':'if(gt(ih,720),720,ih)'",
 		"-c:v", "libx264",
 		"-preset", "veryfast",
 		"-crf", "23",

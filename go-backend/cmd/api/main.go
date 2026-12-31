@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
@@ -374,11 +376,7 @@ func (a *App) DeleteVideo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if rawKey != "" {
-		_, err = a.S3.DeleteObject(r.Context(), &s3.DeleteObjectInput{
-			Bucket: aws.String(a.Bucket),
-			Key:    aws.String(rawKey),
-		})
-		if err != nil {
+		if err = deleteObjectIfExists(r.Context(), a.S3, a.Bucket, rawKey); err != nil {
 			http.Error(w, "Gagal menghapus berkas raw: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -399,11 +397,7 @@ func (a *App) DeleteVideo(w http.ResponseWriter, r *http.Request) {
 			if object.Key == nil {
 				continue
 			}
-			_, deleteErr := a.S3.DeleteObject(r.Context(), &s3.DeleteObjectInput{
-				Bucket: aws.String(a.Bucket),
-				Key:    object.Key,
-			})
-			if deleteErr != nil {
+			if deleteErr := deleteObjectIfExists(r.Context(), a.S3, a.Bucket, *object.Key); deleteErr != nil {
 				http.Error(w, "Gagal menghapus berkas HLS: "+deleteErr.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -417,4 +411,22 @@ func (a *App) DeleteVideo(w http.ResponseWriter, r *http.Request) {
 	a.Redis.Del(r.Context(), "video:"+id)
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(`{"ok":true}`))
+}
+
+func deleteObjectIfExists(ctx context.Context, client *s3.Client, bucket, key string) error {
+	_, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
+	})
+	if err == nil {
+		return nil
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "NoSuchKey", "NoSuchObject", "NotFound", "404":
+			return nil
+		}
+	}
+	return err
 }
