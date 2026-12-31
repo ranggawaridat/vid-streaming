@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/joho/godotenv"
 )
 
 const tokenTTL = 8 * time.Hour
@@ -37,6 +38,16 @@ type App struct {
 	loginLimits map[string]rateEntry
 	viewLimits  map[string]rateEntry
 	mu          sync.Mutex
+}
+
+func loadEnv() {
+	for _, file := range []string{".env", "../.env"} {
+		if err := godotenv.Load(file); err == nil {
+			return
+		} else if !os.IsNotExist(err) {
+			fmt.Printf("Gagal membaca %s: %v\n", file, err)
+		}
+	}
 }
 
 type rateEntry struct {
@@ -135,6 +146,7 @@ type QueueSnapshot struct {
 }
 
 func main() {
+	loadEnv()
 	port := envOr("PORT", "3000")
 	goAPI := strings.TrimRight(envOr("GO_API_URL", "http://localhost:8080"), "/")
 	dataDir := envOr("DATA_DIR", "/app/data")
@@ -145,6 +157,7 @@ func main() {
 		_, _ = rand.Read(b)
 		secret = base64.RawURLEncoding.EncodeToString(b)
 	}
+
 	app := &App{
 		goAPI: goAPI, dataDir: dataDir, distDir: distDir,
 		sessionKey: []byte(secret), adminPass: strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),

@@ -99,12 +99,9 @@ services:
       dockerfile: Dockerfile
     environment:
       PORT: 3000
-      NODE_ENV: production
       SESSION_SECRET: ${SESSION_SECRET:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       GO_API_URL: http://api:8080
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      APP_URL: ${APP_URL:-}
       PUBLIC_S3_URL: ${PUBLIC_S3_URL:-https://s3.us-west-004.backblazeb2.com}
       S3_ENDPOINT: ${S3_ENDPOINT:-https://s3.us-west-004.backblazeb2.com}
       S3_BUCKET: ${S3_BUCKET:-videos}

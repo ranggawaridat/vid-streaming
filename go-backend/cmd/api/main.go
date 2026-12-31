@@ -22,6 +22,7 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/redis/go-redis/v9"
 
@@ -53,7 +54,18 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
+func loadEnv() {
+	for _, file := range []string{".env", "../.env"} {
+		if err := godotenv.Load(file); err == nil {
+			return
+		} else if !os.IsNotExist(err) {
+			log.Printf("Gagal membaca %s: %v", file, err)
+		}
+	}
+}
+
 func main() {
+	loadEnv()
 	ctx := context.Background()
 	dbURL := envOr("DATABASE_URL", "postgres://voduser:vodpassword@localhost:5432/vod_db")
 	redisAddr := envOr("REDIS_ADDR", "localhost:6379")
@@ -67,6 +79,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("postgres error: %v", err)
 	}
+
 	if _, err := dbPool.Exec(ctx, "ALTER TABLE videos ADD COLUMN IF NOT EXISTS progress INTEGER NOT NULL DEFAULT 0"); err != nil {
 		log.Fatalf("postgres migration error: %v", err)
 	}
