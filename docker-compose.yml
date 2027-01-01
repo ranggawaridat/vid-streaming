@@ -9,9 +9,9 @@ services:
       - "5432:5432"
     volumes:
       - ./go-backend/migrations/init.sql:/docker-entrypoint-initdb.d/init.sql
-      - pg_data:/var/lib/postgresql/data
+      - pg_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-voduser} -d ${POSTGRES_DB:-vod_db} && psql -U ${POSTGRES_USER:-voduser} -d ${POSTGRES_DB:-vod_db} -tAc \"SELECT to_regclass('public.videos')\" | grep -q videos"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-voduser} -d ${POSTGRES_DB:-vod_db} && psql -U ${POSTGRES_USER:-voduser} -d ${POSTGRES_DB:-vod_db} -tAc \"SELECT to_regclass('public.videos')\" | grep -q '^videos$'"] 
       interval: 5s
       timeout: 5s
       retries: 30
