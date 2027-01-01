@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-voduser}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vodpassword}
@@ -17,7 +17,7 @@ services:
       retries: 30
       
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -27,7 +27,7 @@ services:
       - "6379:6379"
 
   rabbitmq:
-    image: rabbitmq:3-management-alpine
+    image: rabbitmq:4-alpine
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-voduser}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-vodpassword}
